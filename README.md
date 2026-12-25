@@ -11,7 +11,7 @@ and **nore Cook** finds new products and posts them. The internal name is still 
 
 ## Run it on your computer
 
-Python 3.10 or newer.
+Python 3.10, 3.11 or 3.12. Newer versions work too, but need your own PostgreSQL in `DATABASE_URL`.
 
 ```bash
 ./start.sh        # Windows: start.bat

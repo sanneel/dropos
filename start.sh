@@ -68,7 +68,7 @@ fi
 
 echo -e "  ${CYAN}Checking dependencies...${NC}"
 cd "$BACKEND_DIR"
-if ! $PY -c "import fastapi,uvicorn,asyncpg,httpx,apscheduler,bcrypt,jwt,slowapi,pgserver,playwright" 2>/dev/null; then
+if ! $PY -c "import fastapi,uvicorn,asyncpg,httpx,apscheduler,bcrypt,jwt,slowapi,playwright" 2>/dev/null; then
   echo -e "  ${YELLOW}Installing dependencies (first run can take a few minutes)...${NC}"
   $PY -m pip install -r requirements.txt -q
 fi
