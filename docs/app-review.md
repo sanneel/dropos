@@ -32,7 +32,7 @@ The `config_id` in the Login URL goes into `META_CONFIG_ID`.
 | Field | Value |
 |---|---|
 | App ID, App secret | into `META_APP_ID` and `META_APP_SECRET` |
-| App domains | `Nore` |
+| App domains | `nore.ge` |
 | Privacy policy URL | `https://nore.ge/privacy` |
 | Terms of service URL | `https://nore.ge/terms` |
 | Data deletion request URL | `https://nore.ge/api/instagram/oauth/data-deletion` |
