@@ -1,4 +1,4 @@
-"""Brings in what is already on Instagram when a shop connects: recent chats and posts.
+"""Brings in what is on Instagram: recent chats and posts when a shop connects, new and edited posts every half hour.
 
 Meta gives the 20 newest messages of a chat and leaves out message requests that
 were quiet for 30 days. A second run reads only what came after the first, so a
@@ -10,14 +10,13 @@ Docs: https://developers.facebook.com/documentation/instagram-platform/instagram
 import asyncio
 import json
 import logging
-import re
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
 import conversations
 import cook
 import instagram_accounts
-import link_import
+import post_products
 import privacy
 from database import db
 from meta_api import MetaError, call, graph_version
@@ -28,6 +27,8 @@ log = logging.getLogger(__name__)
 
 CHATS, MESSAGES, POSTS = 60, 20, 60
 _AT_ONCE = 4
+POSTS_EVERY = timedelta(minutes=30)
+_LIVE = timedelta(minutes=1)      # newer messages come through the webhook, where the AI answers them
 _DETAILS = "id,created_time,from,to,message"
 _MORE = "attachments,shares{id,url,link,type,name},story,is_unsupported"
 _POST = "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp"
@@ -59,8 +60,9 @@ async def _claim() -> Optional[int]:
 async def _run(workspace_id: int) -> None:
     with use_workspace(workspace_id):
         account = await instagram_accounts.get()
-        await asyncio.gather(_part("posts", _posts, account), _part("chats", _chats, account))
-        await db.execute("UPDATE instagram_syncs SET status='done' WHERE workspace_id=:ws AND status='running'")
+        chats = await db.fetchval("SELECT chats FROM instagram_syncs WHERE workspace_id=:ws")
+        await asyncio.gather(_part("posts", _posts, account), *([_part("chats", _chats, account)] if chats == "waiting" else []))
+        await db.execute("UPDATE instagram_syncs SET status='done', posts_at=now() WHERE workspace_id=:ws AND status='running'")
 
 
 async def _part(name: str, work, account: Optional[dict]) -> None:
@@ -86,10 +88,18 @@ async def run_due() -> None:
         await _run(workspace_id)
 
 
+async def queue_posts() -> None:
+    """Every connected shop whose posts were last read a while ago."""
+    await db.system_execute("""UPDATE instagram_syncs s SET status='waiting', posts='waiting' FROM instagram_accounts a
+        WHERE a.workspace_id = s.workspace_id AND a.ig_user_id = s.ig_user_id AND a.status='connected' AND s.status='done'
+          AND (s.posts_at IS NULL OR s.posts_at < now() - $1::interval)""", POSTS_EVERY)
+
+
 async def run_loop() -> None:
     await db.system_execute("UPDATE instagram_syncs SET status='waiting' WHERE status='running'")
     while True:
         try:
+            await queue_posts()
             while len(_running) < _AT_ONCE and (workspace_id := await _claim()) is not None:
                 task = asyncio.create_task(_run(workspace_id))
                 _running.add(task)
@@ -98,7 +108,7 @@ async def run_loop() -> None:
             raise
         except Exception:
             log.exception("Looking for shops to read failed")
-        await asyncio.sleep(1)
+        await asyncio.sleep(1.5)
 
 
 # ── Reading from Meta ──────────────────────────────────────────────────────────
@@ -152,22 +162,22 @@ def _time(value) -> datetime:
 # ── Chats ──────────────────────────────────────────────────────────────────────
 
 async def _chats(account: dict) -> None:
-    started = datetime.now(timezone.utc)
+    until = datetime.now(timezone.utc) - _LIVE
     since = await db.fetchval("SELECT chats_until FROM instagram_syncs WHERE workspace_id=:ws")
     days = privacy.retention_days()
     if days:
-        since = max(filter(None, (since, started - timedelta(days=days))))
+        since = max(filter(None, (since, until - timedelta(days=days))))
     rows = await _list(account, f"{account['ig_user_id']}/conversations", CHATS, platform="instagram", fields="id,updated_time")
 
     async def one(row):
-        messages = await _messages(account, row["id"], since)
+        messages = await _messages(account, row["id"], since, until)
         if messages:
             await _store_chat(account, messages)
     await _each([r for r in rows if not since or _time(r.get("updated_time")) >= since], one)
-    await db.execute("UPDATE instagram_syncs SET chats_until=$1 WHERE workspace_id=:ws", started)
+    await db.execute("UPDATE instagram_syncs SET chats_until=$1 WHERE workspace_id=:ws", until)
 
 
-async def _messages(account: dict, chat_id: str, since: Optional[datetime]) -> list[dict]:
+async def _messages(account: dict, chat_id: str, since: Optional[datetime], until: datetime) -> list[dict]:
     try:
         page = await _get(account, chat_id, fields=f"messages.limit({MESSAGES}){{{_DETAILS},{_MORE}}}")
     except MetaError as exc:
@@ -176,7 +186,7 @@ async def _messages(account: dict, chat_id: str, since: Optional[datetime]) -> l
         page = await _get(account, chat_id, fields="messages")
     found = []
     for row in ((page.get("messages") or {}).get("data") or [])[:MESSAGES]:
-        if since and _time(row.get("created_time")) < since:
+        if since and _time(row.get("created_time")) < since or _time(row.get("created_time")) >= until:
             continue
         if not row.get("from"):
             try:
@@ -229,11 +239,15 @@ def _attachments(row: dict) -> list[dict]:
     return out or ([] if row.get("message") else [item("unsupported")])
 
 
-# ── Posts and the products in them ─────────────────────────────────────────────
+# ── Posts ──────────────────────────────────────────────────────────────────────
 
 async def _posts(account: dict) -> None:
     rows = await _list(account, f"{account['ig_user_id']}/media", POSTS, fields=_POST)
-    known = {r["media_id"] for r in await db.fetch("SELECT media_id FROM posts WHERE workspace_id=:ws AND media_id <> ''")}
+    known = {r["media_id"]: r for r in await db.fetch("SELECT id, media_id, caption, kind, product_id FROM posts WHERE workspace_id=:ws AND media_id <> ''")}
+    for row in rows:
+        old, caption = known.get(str(row["id"])), str(row.get("caption") or "")
+        if old and (old["kind"] or not old["product_id"]) and caption.split() != old["caption"].split():
+            await db.execute("UPDATE posts SET caption=$2, kind='edited' WHERE workspace_id=:ws AND id=$1", old["id"], caption)
     # A post that Nore is publishing at this moment has no media id here yet
     settled = datetime.now(timezone.utc) - timedelta(minutes=2)
 
@@ -248,9 +262,10 @@ async def _posts(account: dict) -> None:
                 INSERT INTO posts (workspace_id, product_id, title, caption, images, status, scheduled_at, posted_at, url, media_id)
                 VALUES ($1, (SELECT id FROM products WHERE workspace_id=$1 AND instagram_media_id=$2 LIMIT 1),
                         $3, $4, $5, 'posted', $6, $6, $7, $2)
-            """, db.workspace(), str(row["id"]), name_in(caption), caption, json.dumps([image] if image else []), _time(row.get("timestamp")),
+            """, db.workspace(), str(row["id"]), post_products.name_in(caption), caption, json.dumps([image] if image else []), _time(row.get("timestamp")),
                 str(row.get("permalink") or ""))
     await _each([r for r in rows if str(r["id"]) not in known and _time(r.get("timestamp")) < settled], one)
+    await post_products.sort_new()
 
 
 async def _photo(url) -> str:
@@ -263,51 +278,3 @@ async def _photo(url) -> str:
     except Exception as exc:
         log.info("A post's photo did not load: %s", type(exc).__name__)
         return ""
-
-
-_AMOUNT = r"\d{1,3}(?:[ ,]\d{3})+(?:[.,]\d{1,2})?|\d+(?:[.,]\d{1,2})?"
-_PRICE = re.compile(rf"(?<![\d.,])({_AMOUNT})\s*(?:₾|ლარ\w*|ლ(?!\w)|gel\b|lari\b)|(?:₾|\bgel)\s*({_AMOUNT})", re.I)
-
-
-def price_in(caption: str) -> Optional[float]:
-    """Only when the text names a single amount. Two could be an old price or the delivery."""
-    found = {link_import.parse_number(m.group(1) or m.group(2), "GEL") for m in _PRICE.finditer(caption or "")}
-    price = found.pop() if len(found) == 1 else None
-    return price if price and 0 < price < 100_000 else None
-
-
-def name_in(caption: str) -> str:
-    for line in (caption or "").splitlines():
-        line = re.sub(r"[#@]\S+", "", line)
-        price = _PRICE.search(line)
-        line = line[:price.start()] if price else line
-        line = re.sub(r"[^\w\s.,'\"„“”&()%/+-]", "", line)
-        line = re.sub(r"\s+", " ", re.split(r"[.!?,:]\s", line)[0]).strip(" .,-:/")
-        if re.search(r"[^\W\d_]{2}", line) and line.lower() not in ("ფასი", "price", "цена"):
-            return line if len(line) <= 60 else line[:60].rsplit(" ", 1)[0]
-    return ""
-
-
-async def without_product() -> list[dict]:
-    rows = await db.fetch("""SELECT id, title, caption, images, url FROM posts WHERE workspace_id=:ws AND status='posted'
-        AND media_id <> '' AND product_id IS NULL ORDER BY posted_at DESC, id DESC LIMIT $1""", POSTS)
-    return [{"id": r["id"], "name": r["title"], "price": price_in(r["caption"]), "image": db.first_image(r["images"]), "url": r["url"]} for r in rows]
-
-
-async def make_product(post_id: int, name: str, price: float) -> bool:
-    """The owner confirmed the name and the price. Returns False when it is a product already."""
-    post = await db.fetchrow("""SELECT caption, images, url, media_id FROM posts WHERE workspace_id=:ws AND id=$1 AND status='posted'
-                                AND media_id <> '' AND product_id IS NULL""", post_id)
-    if not post:
-        return False
-    about = re.sub(r"\s*#\S+", "", post["caption"]).strip()[:2000]
-    image = db.first_image(post["images"])
-    product_id = await cook.add_own(name, price, about, True, [image] if image else [])
-    if not await db.fetchval("""UPDATE posts SET product_id=$2, title=$3 WHERE workspace_id=:ws AND id=$1 AND product_id IS NULL
-                                RETURNING id""", post_id, product_id, name):
-        await db.execute("DELETE FROM products WHERE workspace_id=:ws AND id=$1", product_id)
-        return False
-    await db.update_product_fields(product_id, {"instagram_url": post["url"], "instagram_media_id": post["media_id"]})
-    await db.execute("""UPDATE messages SET product_id=$1 WHERE workspace_id=:ws AND product_id IS NULL AND direction='in'
-                        AND attachments LIKE '%' || $2 || '%'""", product_id, f'"media_id": "{post["media_id"]}"')
-    return True

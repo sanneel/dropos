@@ -87,15 +87,15 @@ Meta wants at least one successful API call for each permission before you send 
 
 **What we use it for.** After the owner approves, we read the id and username of the Instagram accounts they shared. From the account they connect we read up to 60 recent posts: photo, caption, link and date.
 
-**Why the product needs it.** The owner has to see which account is connected and choose one if there are several. The id tells us which shop a message belongs to and which account to post from. The posts already show what the shop sells, so the owner turns them into products by confirming the name and price, and does not type everything again.
+**Why the product needs it.** The owner has to see which account is connected and choose one if there are several. The id tells us which shop a message belongs to and which account to post from. The posts already show what the shop sells, so Nore makes the product list from them, with the name and the price in the caption, and the owner does not type everything again. New and edited posts are read every 30 minutes, so the list stays right.
 
-**Click path.** Sign in > Connect Instagram > approve > the popup shows `@username · connected` and the number of posts > Next > confirm the prices > Add products.
+**Click path.** Sign in > Connect Instagram > approve > the popup shows `@username · connected` and the number of posts > Next > the products found in the posts.
 
 **Screencast**
 1. Start on https://nore.ge, signed out. Press Sign in and log in.
 2. Press Connect Instagram. Show the whole of Meta's page: login, business portfolio, account, permissions. Approve.
 3. Back in Nore, point at the username. Caption: "Nore reads the username to show which account is connected."
-4. Press Next. Show the posts with their photos, set a price and press Add products. Caption: "The shop's own posts become its product list."
+4. Press Next. Show the products found in the posts, and set a price where one is missing. Caption: "The shop's own posts become its product list."
 
 ### instagram_manage_messages
 

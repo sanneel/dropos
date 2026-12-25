@@ -423,9 +423,15 @@ select.state:hover { border-color: var(--b2); }
 .spin { width: 18px; height: 18px; margin: 1px; border: 2px solid var(--b2); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spin { animation-duration: 4s; } }
-.found > div { display: grid; grid-template-columns: 56px 1fr 120px; align-items: center; gap: 12px; padding: 10px 0; }
+#guide h3 { font: 600 16px/1.4 var(--ff-b); margin: 4px 0; }
+#guide .found + h3 { margin-top: 20px; }
+.found > div { display: grid; grid-template-columns: 56px 1fr 120px 44px; align-items: center; gap: 12px; padding: 10px 0; }
 .found > div + div { border-top: 1px solid var(--b1); }
 .found img, .found .nopic { width: 56px; height: 56px; border-radius: var(--r); object-fit: cover; background: var(--s3); }
+.added > div { display: flex; align-items: center; gap: 12px; padding: 6px 0; }
+.added > div + div { border-top: 1px solid var(--b1); }
+.added img, .added .nopic { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; background: var(--s3); }
+.added b { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gel { display: flex; align-items: center; gap: 6px; }
 .gel input { min-width: 0; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 14px; }
@@ -497,7 +503,8 @@ select.state:hover { border-color: var(--b2); }
   #toast-container { bottom: 84px; }
   .form-row { grid-template-columns: 1fr; gap: 0; }
   .sheet-actions { flex-wrap: wrap; }
-  .found > div { grid-template-columns: 56px 1fr; }
+  .found > div { grid-template-columns: 56px 1fr 44px; }
+  .found input[type=text] { grid-column: 2 / 4; }
   .found .gel { grid-column: 2; max-width: 160px; }
   #sheet, #sheet.guide { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; }
   body[data-page=inbox]:not(.is-login) #content { padding: 0; }

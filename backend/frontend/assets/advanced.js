@@ -21,10 +21,10 @@ ADVANCED_PAGES.push(
 pageDef('settings').tabs.push('advanced');
 
 async function loadAdvanced() {
-  document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'assets/advanced.css?v=44' }));
+  document.head.append(Object.assign(document.createElement('link'), { rel: 'stylesheet', href: 'assets/advanced.css?v=45' }));
   scanSource = String(settingsData.cssbuy_source || '1688');
   scanKeywords = [...(settingsData.scan_keywords || [])];
-  for (const name of ['products', 'home', 'review', 'catalog', 'brands', 'scans', 'analytics', 'assistant']) await loadScript(`assets/${name}.js?v=44`);
+  for (const name of ['products', 'home', 'review', 'catalog', 'brands', 'scans', 'analytics', 'assistant']) await loadScript(`assets/${name}.js?v=45`);
 }
 async function refreshAdvancedStats() {
   try { stats = await api('/stats', 'GET', null, { quiet: true }); autopilotData = await api('/autopilot', 'GET', null, { quiet: true }); } catch(e) {}
@@ -146,7 +146,7 @@ async function renderAdvancedSettings(title, panel, after) {
   const el = $('content');
   el.innerHTML = loadingState();
   await loadSettings();
-  if (settingsData.legacy_instagram && typeof legacyInstagramPanel === 'undefined') await loadScript('assets/legacy.js?v=44');
+  if (settingsData.legacy_instagram && typeof legacyInstagramPanel === 'undefined') await loadScript('assets/legacy.js?v=45');
   el.innerHTML = panel(settingsData);
   after?.();
 }

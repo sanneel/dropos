@@ -263,6 +263,9 @@ async def _sync_schema(conn) -> None:
             posts        TEXT NOT NULL DEFAULT 'waiting',
             chats_until  TIMESTAMPTZ
         );
+        ALTER TABLE instagram_syncs ADD COLUMN IF NOT EXISTS posts_at TIMESTAMPTZ;
+        ALTER TABLE posts ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT '';
+        ALTER TABLE posts ADD COLUMN IF NOT EXISTS found_price DOUBLE PRECISION;
         CREATE INDEX IF NOT EXISTS idx_posts_media ON posts(workspace_id, media_id) WHERE media_id <> '';
     """)
 

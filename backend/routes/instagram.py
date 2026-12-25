@@ -18,6 +18,7 @@ import instagram_accounts
 import instagram_connect
 import instagram_replies
 import instagram_sync
+import post_products
 import privacy
 import webhook_queue
 from config import platform
@@ -142,8 +143,7 @@ async def sync_again(request: Request):
 
 @router.get("/found-products")
 async def found_products():
-    """Posts that came from Instagram and are not products yet, with the price when the text names one."""
-    return {"items": await instagram_sync.without_product()}
+    return await post_products.found()
 
 
 class FoundProduct(BaseModel):
@@ -161,8 +161,15 @@ async def add_found_products(body: FoundProducts):
     added = 0
     for item in body.items:
         if item.name.strip():
-            added += await instagram_sync.make_product(item.id, item.name.strip(), item.price)
+            added += await post_products.make_product(item.id, item.name.strip(), item.price)
     return {"added": added}
+
+
+@router.post("/found-products/{post_id}/skip")
+async def skip_found_product(post_id: int):
+    if not await post_products.leave_out(post_id):
+        raise HTTPException(404, "Not found")
+    return {"ok": True}
 
 
 async def _signed_workspace(signed_request: str) -> Optional[int]:

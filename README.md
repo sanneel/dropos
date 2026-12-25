@@ -89,7 +89,7 @@ backend/
   database.py           queries        migrations.py   tables, safe to run twice
   workspaces.py         shops and their owners
   meta_unified.py       connect with Unified Login      instagram_oauth.py   the older Instagram Login
-  instagram_sync.py     recent chats and posts, read once when a shop connects
+  instagram_sync.py     chats when a shop connects, posts every 30 minutes      post_products.py   products from posts
   webhook_queue.py      Meta's events, stored first and handled after
   conversations.py      messages       messaging.py    sending       reply_ai.py    AI replies
   cook.py               search, links, own products     product_ai.py        scores and names

@@ -5,9 +5,17 @@ const cook = { data: null, items: {}, timer: null, sheet: null };
 async function renderProducts() {
   setTitle(t('nav.products'));
   setActions(`<button class="btn btn-primary" onclick="editProduct()" aria-label="${t('cook.own')}">${IC.plus}<span>${t('cook.own')}</span></button>`);
-  $('content').innerHTML = `<div id="cook-list">${loadingState()}</div>`;
+  $('content').innerHTML = `<div id="found-note"></div><div id="cook-list">${loadingState()}</div>`;
   cook.data = null;
+  missingPrices();
   await loadCook();
+}
+async function missingPrices() {
+  if (!settingsData.instagram?.connected) return;
+  try {
+    const n = (await api('/instagram/found-products', 'GET', null, { quiet: true })).items.length;
+    if (n && $('found-note')) $('found-note').innerHTML = `<div class="note"><div>${t('found.waiting', { n })}</div><button class="btn" onclick="openGuide('products', true)">${t('found.give')}</button></div>`;
+  } catch(e) {}
 }
 function cookTab() { return currentPage === 'products' ? 'on_sale' : currentPage === 'cook' ? currentTab : null; }
 
