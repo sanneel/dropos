@@ -26,6 +26,6 @@ async function saveWelcomeShop(ev) {
 }
 async function finishWelcome() {
   try { await api('/settings', 'PATCH', { welcome_done: true }); settingsData.welcome_done = true; } catch(e) { return; }
-  navigate('inbox');
+  navigate('overview');
 }
 registerPage('welcome', renderWelcome);

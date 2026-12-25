@@ -1,4 +1,4 @@
-# Meta App Review for nore.ge
+# Meta App Review for Nore
 
 Written for the default `META_LOGIN_MODE=unified` (Instagram API with Unified Login).
 Meta changes its dashboard often. If a name below is not there, trust the dashboard.
@@ -6,7 +6,7 @@ Meta changes its dashboard often. If a name below is not there, trust the dashbo
 ## 1. Before anything else
 
 1. A business portfolio at business.facebook.com that belongs to your company, with **business verification** finished. Meta asks for the company's documents.
-2. nore.ge running on its https address with the values from `.env.example`.
+2. Nore running on its https address with the values from `.env.example`.
 3. `COMPANY_NAME`, `COMPANY_ID`, `COMPANY_EMAIL` and `COMPANY_ADDRESS` set, so that `/privacy`, `/terms` and `/data-deletion` show no square brackets.
 4. An Instagram professional account (Business or Creator) for testing, and a second, ordinary Instagram account that plays the customer.
 
@@ -32,7 +32,7 @@ The `config_id` in the Login URL goes into `META_CONFIG_ID`.
 | Field | Value |
 |---|---|
 | App ID, App secret | into `META_APP_ID` and `META_APP_SECRET` |
-| App domains | `nore.ge` |
+| App domains | `Nore` |
 | Privacy policy URL | `https://nore.ge/privacy` |
 | Terms of service URL | `https://nore.ge/terms` |
 | Data deletion request URL | `https://nore.ge/api/instagram/oauth/data-deletion` |
@@ -55,7 +55,7 @@ Until the review is approved only invited accounts can connect.
 1. API setup with Unified login > Generate access tokens > **Add account**, and invite the shop's account as an **Instagram Tester**.
 2. The shop opens instagram.com in a browser: Settings > Website permissions > Apps and websites > Tester Invites, and accepts.
 3. In the Instagram app the shop turns on **Allow access to messages** (Settings > Messages and story replies > Message controls > Connected tools).
-4. The shop signs up on nore.ge and presses Connect Instagram.
+4. The shop signs up on Nore and presses Connect Instagram.
 
 Meta lists Advanced Access as a condition for some webhooks. If a tester's messages do not arrive, check that first.
 
@@ -71,13 +71,13 @@ Set `GEMINI_KEY` on the server, otherwise the reviewer sees no suggested replies
 
 Text for **Provide verification details**:
 
-> nore.ge is a web app for shops that sell on Instagram. The interface is in English.
+> Nore is a web app for shops that sell on Instagram. The interface is in English.
 > 1. Open https://nore.ge and press Sign in. Use the email and password given below.
-> 2. On the first page press Connect Instagram. On Meta's page log in with a professional Instagram account, choose the business portfolio and the account, and approve the permissions. You return to nore.ge, which shows the account's name and "connected". Later this button is under Settings, Instagram.
-> 3. Press Skip to open the Inbox. From a different Instagram account send a direct message to the connected account, for example "How much is the moon lamp?". It appears in the Inbox within a few seconds.
+> 2. On the first page press Connect Instagram. On Meta's page log in with a professional Instagram account, choose the business portfolio and the account, and approve the permissions. You return to Nore, which shows the account's name and "connected". Later this button is under the profile, Settings, Instagram.
+> 3. Press Skip and open the Inbox. From a different Instagram account send a direct message to the connected account, for example "How much is the moon lamp?". It appears in the Inbox within a few seconds.
 > 4. Open the conversation. After about ten seconds a suggested reply appears. Press Send, or write your own reply. It arrives in Instagram.
-> 5. Open nore Cook, On sale. On a product press Post, then Post now. Open Posts and press Instagram to see the published post.
-> 6. Settings, Instagram, Disconnect ends the connection. Settings, Account, Delete account deletes everything.
+> 5. Open Products. On a product press Post, then Post now. Open Posts and press Instagram to see the published post.
+> 6. Press the profile at the bottom left and open Settings. Settings, Instagram, Disconnect ends the connection. Settings, Account, Delete account deletes everything.
 
 ## 5. Permissions
 
@@ -94,21 +94,21 @@ Meta wants at least one successful API call for each permission before you send 
 **Screencast**
 1. Start on https://nore.ge, signed out. Press Sign in and log in.
 2. Press Connect Instagram. Show the whole of Meta's page: login, business portfolio, account, permissions. Approve.
-3. Back in nore.ge, point at the username. Caption: "nore.ge reads the username to show which account is connected."
+3. Back in Nore, point at the username. Caption: "Nore reads the username to show which account is connected."
 
 ### instagram_manage_messages
 
-**What we use it for.** We receive the direct messages customers send to the shop's account and send the shop's replies. A reply is written by the owner, or suggested by AI from the shop's own products and prices and sent by the owner with one press. The owner can also turn on automatic sending. By default the first automatic reply says that it is automated. We reply only within 24 hours of the customer's last message and never write first.
+**What we use it for.** We receive the direct messages customers send to the shop's account and send the shop's replies. A reply is written by the owner, or suggested by AI from the shop's own products and prices and sent by the owner with one press. The owner can also turn on automatic sending. By default the first automatic reply says that it is automated. We read the customer's name, username and profile photo to show the owner who is writing. We reply only within 24 hours of the customer's last message and never write first.
 
 **Why the product needs it.** Answering customers is the main purpose of the product. Without this permission there are no messages to show and nothing can be sent.
 
 **Click path.** Inbox > open a conversation > Send on the suggested reply, or write and send.
 
 **Screencast**
-1. Log in to nore.ge and press Connect Instagram. Show Meta's permission page and approve, in one take.
+1. Log in to Nore and press Connect Instagram. Show Meta's permission page and approve, in one take.
 2. Show the Inbox next to a phone with the customer's Instagram.
 3. On the phone send "How much is the moon lamp?".
-4. The message appears in nore.ge. Open it. Caption: "A real direct message, received through the webhook."
+4. The message appears in Nore. Open it. Caption: "A real direct message, received through the webhook."
 5. Wait for the suggested reply. Caption: "Suggested from the shop's own product list. The owner decides."
 6. Press Send. Show the reply arriving on the phone.
 7. Type a second reply by hand, send it and show it on the phone.
@@ -119,18 +119,18 @@ Meta wants at least one successful API call for each permission before you send 
 
 **Why the product needs it.** The owner prepares the product, price and caption once. The same product then feeds the replies, so a customer who asks about the post gets the right price.
 
-**Click path.** nore Cook > On sale > Post on a product > Post now > Posts > Instagram.
+**Click path.** Products > Post on a product > Post now > Posts > Instagram.
 
 **Screencast**
-1. Log in to nore.ge and press Connect Instagram. Show Meta's permission page and approve, in one take.
-2. Open nore Cook, On sale. Press Post on "Moon lamp".
+1. Log in to Nore and press Connect Instagram. Show Meta's permission page and approve, in one take.
+2. Open Products. Press Post on "Moon lamp".
 3. Show the photos, price and caption. Change one word of the caption, so it is clear that the owner decides.
 4. Press Post now and wait for "Posted".
 5. Open Posts, press Instagram and show the live post with the same photo and caption.
 
 ## 6. Recording
 
-- English interface: the switch is at the bottom of the menu.
+- English interface: the switch opens from the profile at the bottom left.
 - One video for each permission, each starting with the login and Meta's permission page.
 - Record at 1080p or more, with the pointer visible. Add captions to every step.
 - Do not show passwords, tokens or the App Dashboard.

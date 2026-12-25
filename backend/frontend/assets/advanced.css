@@ -356,7 +356,7 @@ details.adv[open] summary { margin-bottom: 10px; }
 .reason-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }
 
 /* ── Assistant (chat) ───────────────────────────────────────────────────── */
-.chat-page { display: flex; flex-direction: column; height: calc(100vh - 58px - 44px); gap: 8px; }
+.chat-page { display: flex; flex-direction: column; height: calc(100dvh - 160px); gap: 8px; }
 .chat-header-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0; padding: 6px 10px; background: var(--s1); border: 1px solid var(--b1); border-radius: var(--r-lg); }
 .chat-ctx-strip { display: flex; gap: 6px; flex-wrap: wrap; }
 .ctx-pill { font-size: 11px; font-family: var(--ff-m); padding: 3px 9px; border-radius: 999px; border: 1px solid transparent; }

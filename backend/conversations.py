@@ -13,6 +13,7 @@ from typing import Optional
 import activity
 import content_ai
 import instagram_accounts
+import orders
 import shop_settings
 from database import db
 from meta_api import MetaError, call, graph_version
@@ -21,6 +22,7 @@ from tenancy import current_workspace
 log = logging.getLogger(__name__)
 
 WINDOW = timedelta(hours=24)
+_PHOTO_LASTS = timedelta(days=2)
 AI_WAIT = timedelta(seconds=6)      # messages sent in a row get one answer
 SIMULATED = "sim_"                  # Instagram ids are numeric, so this never meets a real customer
 
@@ -134,7 +136,7 @@ async def receive(*, account: str, customer_id: str, meta_id: str, text: str, at
                 ig_user_id = EXCLUDED.ig_user_id,
                 username = COALESCE(NULLIF(EXCLUDED.username, ''), conversations.username),
                 thread_ref = COALESCE(NULLIF(EXCLUDED.thread_ref, ''), conversations.thread_ref)
-            RETURNING id, is_lead, ai_paused, username, status, reason
+            RETURNING id, is_lead, ai_paused, username, photo_at, status, reason
         """, ws, account, channel, customer_id, username, thread_ref, sent_at)
         new = await conn.fetchval("""
             INSERT INTO messages (workspace_id, conversation_id, direction, author, text, attachments, meta_id, reply_to, product_id, sent_at)
@@ -155,7 +157,7 @@ async def receive(*, account: str, customer_id: str, meta_id: str, text: str, at
         """, conv["id"], status, reason, lead, sent_at, ask_ai, AI_WAIT)
     if lead and not conv["is_lead"]:
         await activity.record("lead_received", "Possible order in the Inbox", meta={"conversation_id": conv["id"]}, level="warn")
-    if channel == "dm" and not conv["username"]:
+    if channel == "dm" and (not conv["username"] or not conv["photo_at"] or now() - conv["photo_at"] > _PHOTO_LASTS):
         await _learn_name(conv["id"], customer_id)
     return conv["id"]
 
@@ -176,16 +178,16 @@ async def _learn_name(conversation_id: int, customer_id: str) -> None:
     host = "graph.instagram.com" if account["login_type"] == "instagram" else "graph.facebook.com"
     try:
         who = await call("GET", f"https://{host}/{graph_version()}/{customer_id}",
-                         params={"fields": "name,username", "access_token": account["access_token"]})
+                         params={"fields": "name,username,profile_pic", "access_token": account["access_token"]})
     except MetaError as exc:
         log.info("Customer name not available: %s (code %s)", exc.kind, exc.code)
         return
-    await db.execute("UPDATE conversations SET username=$1, name=$2 WHERE workspace_id=:ws AND id=$3",
-                     str(who.get("username") or ""), str(who.get("name") or ""), conversation_id)
+    await db.execute("UPDATE conversations SET username=$1, name=$2, photo_url=$3, photo_at=now() WHERE workspace_id=:ws AND id=$4",
+                     str(who.get("username") or ""), str(who.get("name") or ""), str(who.get("profile_pic") or ""), conversation_id)
 
 
 async def _own_message(account: str, customer_id: str, message: dict, sent_at: datetime) -> None:
-    """An echo: either something nore.ge just sent, or the owner typing in the Instagram app."""
+    """An echo: either something Nore just sent, or the owner typing in the Instagram app."""
     meta_id, text, attachments = str(message["mid"]), str(message.get("text") or ""), _attachments(message)
     ws = current_workspace()
     async with db.transaction() as conn:
@@ -238,11 +240,14 @@ def window_open(conv: dict) -> bool:
     return closes is None or closes > now()
 
 
+def person(conv: dict) -> dict:
+    return {"id": conv["id"], "title": conv["username"] or conv["name"] or f"Customer {conv['customer_id'][-4:]}", "photo": bool(conv["photo_url"])}
+
+
 def _public(conv: dict) -> dict:
     closes = window_closes(conv)
     return {
-        "id": conv["id"], "channel": conv["channel"],
-        "title": conv["username"] or conv["name"] or f"Customer {conv['customer_id'][-4:]}",
+        **person(conv), "channel": conv["channel"],
         "name": conv["name"], "status": conv["status"], "reason": conv["reason"], "unread": conv["unread"],
         "is_lead": conv["is_lead"], "ai_paused": conv["ai_paused"], "ai_working": conv["ai_due_at"] is not None,
         "last_message_at": conv["last_message_at"].isoformat(),
@@ -306,7 +311,8 @@ async def detail(conversation_id: int) -> Optional[dict]:
         m["product"] = products.get(m.pop("product_id"))
     order = await db.fetchrow("SELECT name, phone, address, product FROM order_cards WHERE workspace_id=:ws AND conversation_id=$1",
                               conversation_id)
-    return {**_public(conv), "messages": items, "order": dict(order) if order else None}
+    return {**_public(conv), "messages": items, "order": dict(order) if order else None,
+            "sold": await orders.of_conversation(conversation_id)}
 
 
 async def _product_names(ids: list[int]) -> dict:

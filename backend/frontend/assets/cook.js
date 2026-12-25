@@ -1,10 +1,19 @@
-/* nore Cook: find a product, save it, put it on sale. */
+/* Cook finds products and keeps the saved ones. Products are the ones on sale. */
 
 const cook = { data: null, items: {}, timer: null, sheet: null };
 
-async function renderCook(tab) {
+async function renderProducts() {
+  setTitle(t('nav.products'));
+  setActions(`<button class="btn btn-primary" onclick="editProduct()" aria-label="${t('cook.own')}">${IC.plus}<span>${t('cook.own')}</span></button>`);
+  $('content').innerHTML = `<div id="cook-list">${loadingState()}</div>`;
+  cook.data = null;
+  await loadCook();
+}
+function cookTab() { return currentPage === 'products' ? 'on_sale' : currentPage === 'cook' ? currentTab : null; }
+
+async function renderCook() {
   setTitle(t('nav.cook'));
-  setActions(`<button class="btn" onclick="editProduct()">${IC.plus}<span>${t('cook.own')}</span></button>`);
+  setActions('');
   $('content').innerHTML = `
     <form class="find" onsubmit="findProduct(event)">
       <input type="text" id="find-text" maxlength="2000" enterkeyhint="search" autocomplete="off" placeholder="${t('cook.ask')}" aria-label="${t('cook.ask')}"/>
@@ -17,18 +26,23 @@ async function renderCook(tab) {
 
 async function loadCook(quiet = false) {
   clearTimeout(cook.timer);
-  const tab = currentTab;
+  const tab = cookTab();
+  if (!tab) return;
   const data = await api(`/cook?tab=${tab}`, 'GET', null, { quiet });
-  if (currentPage !== 'cook' || currentTab !== tab) return;
+  if (cookTab() !== tab) return;
   const changed = JSON.stringify(data) !== JSON.stringify(cook.data);
   cook.data = data;
   cook.items = Object.fromEntries(data.items.map(p => [p.id, p]));
   if (changed) _drawCook();
-  if (data.search.job?.running) cook.timer = setTimeout(() => { if (currentPage === 'cook') loadCook(true).catch(() => {}); }, 2500);
+  if (tab !== 'on_sale' && data.search.job?.running) cook.timer = setTimeout(() => loadCook(true).catch(() => {}), 2500);
 }
 
 function _drawCook() {
   const { items, counts, search } = cook.data, job = search.job;
+  if (currentPage === 'products') {
+    $('cook-list').innerHTML = items.length ? `<div class="cards">${items.map(_card).join('')}</div>` : emptyState(IC.box, t('cook.empty.on_sale'));
+    return;
+  }
   $('cook-tabs').innerHTML = tabBar('cook', counts);
   let note = '';
   const state = job?.state === 'waiting' && !job.ahead ? 'searching' : job?.state;
@@ -38,13 +52,11 @@ function _drawCook() {
   $('cook-note').innerHTML = note;
   $('find-btn').disabled = !!job?.running;
   $('cook-list').innerHTML = items.length ? `<div class="cards">${items.map(_card).join('')}</div>`
-    : job?.running && currentTab === 'find' ? '' : emptyState(currentTab === 'find' ? IC.cook : IC.tag, t(`cook.empty.${currentTab}`));
+    : job?.running && currentTab === 'find' ? '' : emptyState(IC.search, t(`cook.empty.${currentTab}`));
 }
 
-function _photo(p) {
-  return p.images.length ? `<img src="${imageUrl(p.images[0])}" alt="" loading="lazy"/>` : `<i class="nopic">${IC.photo}</i>`;
-}
 function _card(p) {
+  const tab = cookTab();
   const actions = {
     find: `<button class="btn btn-primary" onclick="openPost(${p.id})">${t('cook.post')}</button>
       <button class="btn" onclick="moveProduct(this, ${p.id}, 'save')">${t('cook.save')}</button>
@@ -54,15 +66,15 @@ function _card(p) {
     on_sale: `<button class="btn" onclick="openPost(${p.id})" ${p.post_at ? 'disabled' : ''}>${t('cook.post')}</button>
       <button class="btn" onclick="editProduct(${p.id})">${t('edit')}</button>
       ${toggleHtml(`stock-${p.id}`, p.in_stock, `setStock(${p.id}, this.checked)`).replace('<input', `<input aria-label="${t('cook.in_stock')}"`)}`,
-  }[currentTab];
+  }[tab];
   const tags = [p.post_at && `<span class="tag on">${t('cook.planned', { at: fmtDate(p.post_at) })}</span>`,
-    currentTab === 'on_sale' && !p.in_stock && `<span class="tag warn">${t('sold_out')}</span>`,
-    p.text_on_photo && currentTab !== 'on_sale' && `<span class="tag warn">${t('cook.text_on_photo')}</span>`].filter(Boolean).join('');
+    tab === 'on_sale' && !p.in_stock && `<span class="tag warn">${t('sold_out')}</span>`,
+    p.text_on_photo && tab !== 'on_sale' && `<span class="tag warn">${t('cook.text_on_photo')}</span>`].filter(Boolean).join('');
   return `<article class="product" id="product-${p.id}">
-    <button class="shot" onclick="editProduct(${p.id})" aria-label="${escHtml(p.name)}">${_photo(p)}${p.score && currentTab === 'find' ? `<span class="score">${p.score}</span>` : ''}</button>
+    <button class="shot" onclick="editProduct(${p.id})" aria-label="${escHtml(p.name)}">${productPhoto(p.images[0])}${p.score && tab === 'find' ? `<span class="score">${p.score}</span>` : ''}</button>
     <div class="info"><b>${escHtml(p.name)}</b>
       <div class="price">${p.price ? money(p.price) : t('cook.no_price')}${p.profit === null ? '' : `<span>${t('cook.profit', { profit: money(p.profit), cost: money(p.cost) })}</span>`}</div>
-      ${p.reason && currentTab === 'find' ? `<p>${escHtml(p.reason)}</p>` : ''}${tags ? `<div class="tags">${tags}</div>` : ''}</div>
+      ${p.reason && tab === 'find' ? `<p>${escHtml(p.reason)}</p>` : ''}${tags ? `<div class="tags">${tags}</div>` : ''}</div>
     <div class="acts">${actions}</div></article>`;
 }
 
@@ -154,12 +166,21 @@ async function saveProduct(ev) {
     closeSheet();
     toast(t(s.id ? 'saved' : 'import.done'));
     if (s.done) s.done();
-    else if (s.id || currentTab === 'on_sale') await loadCook(true);
-    else navigate('cook', 'on_sale');
+    else if (s.id || currentPage === 'products') await loadCook(true);
+    else navigate('products');
   } catch(e) {}
 }
 
 // ── Post ────────────────────────────────────────────────────────────────────
+async function newPost() {
+  openSheet(t('new_post'), loadingState());
+  let items = [];
+  try { items = (await Promise.all(['on_sale', 'saved'].map(tab => api(`/cook?tab=${tab}`)))).flatMap(x => x.items).filter(p => !p.post_at); } catch(e) { closeSheet(); return; }
+  if (!$('sheet')) return;
+  items.forEach(p => { cook.items[p.id] = p; });
+  $('sheet').querySelector('.sheet-body').innerHTML = items.map(p => `<button class="pick" onclick="openPost(${p.id})">${productPhoto(p.images[0])}<span><b>${escHtml(p.name)}</b><br/>${p.price ? money(p.price) : t('cook.no_price')}</span></button>`).join('')
+    + `<button class="btn btn-wide" style="margin-top:14px" onclick="editProduct(null, newPost)">${IC.plus}<span>${t('cook.own')}</span></button>`;
+}
 function openPost(id) {
   const p = cook.items[id];
   const connected = settingsData.instagram_connected || settingsData.features.simulator;
@@ -198,7 +219,7 @@ function priceInCaption() {
   const s = cook.sheet, box = $('post-caption'), price = Number($('post-price').value);
   if (s.price && price && price !== s.price) {
     const old = [s.price.toFixed(2), String(s.price)].map(x => x.replace('.', '[.,]')).join('|');
-    box.value = box.value.replace(new RegExp(`(?<![\\d.,])(${old})(?![\\d]|[.,]\\d)`, 'g'), money(price).replace(' ₾', ''));
+    box.value = box.value.replace(new RegExp(`(?<![\\d.,])(${old})(?![\\d]|[.,]\\d)`, 'g'), price.toFixed(2).replace(/\.00$/, ''));
   }
   if (price) s.price = price;
 }
@@ -222,9 +243,10 @@ async function sendPost(ev) {
       when: later ? new Date($('post-at').value).toISOString() : null }));
     closeSheet();
     toast(later ? t('cook.planned', { at: fmtDate(post.scheduled_at) }) : t('posts.posting'));
-    loadCook(true).catch(() => {});
+    if (cookTab()) loadCook(true).catch(() => {}); else if (['overview', 'posts'].includes(currentPage)) renderPage();
     if (!later) watchPost(post.id);
   } catch(e) {}
 }
 
 registerPage('cook', renderCook);
+registerPage('products', renderProducts);

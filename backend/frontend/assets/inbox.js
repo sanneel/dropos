@@ -15,7 +15,7 @@ async function renderInbox(id) {
         <div class="tabs" id="inbox-tabs" role="tablist"></div>
         <div class="chat-list" id="chat-list">${loadingState()}</div>
       </section>
-      <section class="chat" id="chat">${inbox.openId ? loadingState() : emptyState(IC.inbox, t('inbox.pick'))}</section>
+      <section class="chat" id="chat">${inbox.openId ? loadingState() : emptyState(IC.chat, t('inbox.pick'))}</section>
     </div>`;
   document.body.classList.toggle('chat-open', !!inbox.openId);
   clearInterval(inbox.timer);
@@ -66,11 +66,12 @@ function drawList() {
     `<button class="tab ${inbox.show === id ? 'active' : ''}" role="tab" aria-selected="${inbox.show === id}" onclick="setInboxFilter('${id}')">${t(`inbox.show.${id}`)}${n ? `<span class="tab-n">${n}</span>` : ''}</button>`).join('');
   $('chat-list').innerHTML = inbox.items.map(c => `
     <button class="chat-row ${c.id === inbox.openId ? 'active' : ''} ${c.unread && c.id !== inbox.openId ? 'unread' : ''}" onclick="openChat(${c.id})">
-      <b>${escHtml(c.title)}</b><time>${shortTime(c.last_message_at)}</time>
+      ${face(c)}<b>${escHtml(c.title)}</b><time>${shortTime(c.last_message_at)}</time>
       <span class="prev">${c.preview_mine ? `${t('inbox.you')}: ` : ''}${escHtml(c.preview || (c.preview_type ? kindText(c.preview_type) : ''))}</span>
       ${c.unread && c.id !== inbox.openId ? `<span class="dot">${c.unread}</span>` : '<span></span>'}
       <span class="tags">${c.status === 'needs_you' ? `<span class="tag warn">${reasonText(c)}</span>` : ''}${c.is_lead ? `<span class="tag on">${t('inbox.order')}</span>` : ''}${c.channel.includes('comment') ? `<span class="tag">${t('inbox.comment')}</span>` : ''}</span>
-    </button>`).join('') || emptyState(IC.inbox, t(`inbox.empty.${inbox.show}`));
+    </button>`).join('') || emptyState(IC.chat, t(`inbox.empty.${inbox.show}`));
+  loadFaces($('chat-list'));
 }
 
 // ── Chat ────────────────────────────────────────────────────────────────────
@@ -79,10 +80,10 @@ function drawChat(c) {
   inbox.chat = c;
   const box = $('chat');
   if (!$('chat-log')) box.innerHTML = `<header class="chat-hd" id="chat-hd"></header><div id="chat-order"></div><div class="chat-log" id="chat-log" role="log" aria-live="polite" tabindex="0"></div><footer class="chat-foot" id="chat-foot"></footer>`;
-  const { messages, order, ...head } = c;
-  const headKey = JSON.stringify([head.title, head.name, head.ai_paused, head.status, head.is_lead, lang]);
-  if (headKey !== inbox.headKey || !$('chat-hd').innerHTML) { inbox.headKey = headKey; $('chat-hd').innerHTML = chatHead(c); }
-  if (!$('chat-order').contains(document.activeElement)) drawOrder(c);
+  const { messages } = c;
+  const headKey = JSON.stringify([c.id, c.title, c.name, c.ai_paused, c.status, c.photo, lang]);
+  if (headKey !== inbox.headKey || !$('chat-hd').innerHTML) { inbox.headKey = headKey; $('chat-hd').innerHTML = chatHead(c); loadFaces($('chat-hd')); }
+  drawOrder(c);
 
   const key = JSON.stringify([c.id, messages, c.ai_working, lang]);
   if (key !== inbox.chatKey) {
@@ -99,7 +100,7 @@ function drawChat(c) {
 function chatHead(c) {
   return `
     <button class="icon-btn back" onclick="navigate('inbox')" aria-label="${t('back')}">${IC.back}</button>
-    <div class="who"><b>${escHtml(c.title)}</b><span>${escHtml(c.name && c.name !== c.title ? c.name : t(`status.${c.status}`))}</span></div>
+    ${face(c)}<div class="who"><b>${escHtml(c.title)}</b><span>${escHtml(c.name && c.name !== c.title ? c.name : t(`status.${c.status}`))}</span></div>
     ${c.channel === 'dm' ? `<label class="ai"><span>${t('inbox.ai')}</span>${toggleHtml('chat-ai', !c.ai_paused, 'toggleChatAi(this.checked)')}</label>` : ''}
     <button class="icon-btn" onclick="chatMenu()" aria-label="${t('more')}">${IC.dots}</button>`;
 }
@@ -198,19 +199,43 @@ async function deleteChat() {
   try { await api(chatPath(), 'DELETE'); closeSheet(); navigate('inbox', null, { replace: true }); } catch(e) {}
 }
 
-// ── Order card ──────────────────────────────────────────────────────────────
+// ── Order ───────────────────────────────────────────────────────────────────
 function drawOrder(c) {
-  const key = JSON.stringify([c.id, c.is_lead, c.order, lang]);
-  const box = $('chat-order');
+  const key = JSON.stringify([c.id, c.is_lead, c.order, c.sold, lang]), box = $('chat-order');
   if (box.dataset.key === key) return;
-  const open = box.querySelector('details')?.open ?? false;
   box.dataset.key = key;
-  box.innerHTML = !c.is_lead ? '' : `<details class="order" ${open ? 'open' : ''}><summary>${t('inbox.order_card')}<span>${escHtml([c.order?.product, c.order?.name, c.order?.phone].filter(Boolean).join(', '))}</span></summary><div class="fields">
-    ${['product', 'name', 'phone', 'address'].map(f => `<label>${t(`order.${f}`)}<input type="${f === 'phone' ? 'tel' : 'text'}" id="order-${f}" maxlength="300" value="${escHtml(c.order?.[f] || '')}" onchange="saveOrder()"/></label>`).join('')}</div></details>`;
+  box.innerHTML = c.is_lead ? `<div class="order"><span>${IC.bag}<b>${escHtml([c.order?.product, c.order?.name].filter(Boolean).join(', ') || t('inbox.order'))}</b></span>
+      <button class="btn btn-primary" onclick="confirmSheet()">${t('order.confirm')}</button></div>`
+    : c.sold ? `<button class="order" onclick="openOrder(${c.sold.id})"><span>${IC.bag}<b>#${c.sold.number}</b> ${escHtml(c.sold.title)}</span>${statusText(c.sold.status)}</button>` : '';
 }
-async function saveOrder() {
-  const body = Object.fromEntries(['product', 'name', 'phone', 'address'].map(f => [f, $(`order-${f}`).value.trim()]));
-  try { await api(chatPath('/order'), 'PUT', body); toast(t('saved')); } catch(e) {}
+async function confirmSheet() {
+  const c = inbox.chat;
+  let products = [];
+  try { products = (await api('/cook?tab=on_sale')).items; } catch(e) { return; }
+  const sent = c.messages.findLast(m => m.product)?.product, name = c.order?.product || sent?.name || '';
+  inbox.products = products;
+  openSheet(t('inbox.order'), `<form onsubmit="confirmOrder(event)">
+    ${fieldRow(t('order.product'), `<input type="text" id="order-product" required maxlength="300" list="order-products" autocomplete="off" value="${escHtml(name)}" onchange="priceOfOrder();saveOrder()"/>`)}
+    <datalist id="order-products">${products.map(p => `<option value="${escHtml(p.name)}"></option>`).join('')}</datalist>
+    ${fieldRow(t('cook.price'), '<input type="number" id="order-total" required min="0" max="1000000" step="0.01" inputmode="decimal"/>')}
+    ${['name', 'phone', 'address'].map(f => fieldRow(t(`order.${f}`), `<input type="${f === 'phone' ? 'tel' : 'text'}" id="order-${f}" maxlength="300" value="${escHtml(c.order?.[f] || '')}" onchange="saveOrder()"/>`)).join('')}
+    <div class="sheet-actions"><button class="btn btn-primary">${t('order.confirm')}</button>
+      <button type="button" class="btn" onclick="closeSheet();changeChat({ is_lead: false })">${t('inbox.not_order')}</button></div></form>`);
+  priceOfOrder();
+}
+function _orderProduct() { const name = $('order-product').value.trim(); return inbox.products.find(p => p.name === name); }
+function priceOfOrder() { const p = _orderProduct(); if (p?.price) $('order-total').value = p.price; }
+function _orderFields() { return Object.fromEntries(['product', 'name', 'phone', 'address'].map(f => [f, $(`order-${f}`).value.trim()])); }
+async function saveOrder() { try { await api(chatPath('/order'), 'PUT', _orderFields()); } catch(e) {} }
+async function confirmOrder(ev) {
+  ev.preventDefault();
+  try {
+    const order = await withBusy(ev.submitter, () => api(chatPath('/confirm-order'), 'POST', { ..._orderFields(), total: Number($('order-total').value), product_id: _orderProduct()?.id || null }));
+    closeSheet();
+    toast(t('order.confirmed', { n: order.number }));
+    loadBestSeller();
+  } catch(e) { if (e.status === 409) closeSheet(); }
+  loadInbox(true).catch(() => {});
 }
 
 // ── Insert product ──────────────────────────────────────────────────────────

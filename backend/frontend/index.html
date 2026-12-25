@@ -4,17 +4,21 @@
 <meta charset="UTF-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content"/>
 <meta name="facebook-domain-verification" content="j7951adl3nuj47yqd16stuue1bw55e" />
-<meta name="theme-color" content="#0b6e6e"/>
-<title>nore.ge</title>
+<meta name="theme-color" content="#782f42"/>
+<title>Nore</title>
 <link rel="icon" href="assets/icon.svg" type="image/svg+xml"/>
-<link rel="stylesheet" href="assets/styles.css?v=42"/>
+<link rel="stylesheet" href="assets/fonts.css?v=43"/>
+<link rel="stylesheet" href="assets/styles.css?v=43"/>
 </head>
 <body class="is-login">
 <div id="app">
   <aside id="sidebar">
-    <a class="logo" href="#inbox" onclick="navigate('inbox');return false"><span class="logo-mark">n</span>nore.ge</a>
+    <a class="logo" href="#overview" onclick="navigate('overview');return false">Nore</a>
+    <div id="shop"></div>
     <nav class="nav" id="nav"></nav>
-    <div id="lang-switch"></div>
+    <div id="best"></div>
+    <div id="profile"></div>
+    <div id="menu" hidden></div>
   </aside>
   <main id="main">
     <header class="topbar">
@@ -27,13 +31,15 @@
 </div>
 <div id="toast-container"></div>
 
-<script src="assets/texts.js?v=42"></script>
-<script src="assets/core.js?v=42"></script>
-<script src="assets/inbox.js?v=42"></script>
-<script src="assets/cook.js?v=42"></script>
-<script src="assets/posts.js?v=42"></script>
-<script src="assets/settings.js?v=42"></script>
-<script src="assets/welcome.js?v=42"></script>
+<script src="assets/texts.js?v=43"></script>
+<script src="assets/core.js?v=43"></script>
+<script src="assets/overview.js?v=43"></script>
+<script src="assets/inbox.js?v=43"></script>
+<script src="assets/orders.js?v=43"></script>
+<script src="assets/cook.js?v=43"></script>
+<script src="assets/posts.js?v=43"></script>
+<script src="assets/settings.js?v=43"></script>
+<script src="assets/welcome.js?v=43"></script>
 <script>$('topbar-back').innerHTML = IC.back; bootApp();</script>
 </body>
 </html>

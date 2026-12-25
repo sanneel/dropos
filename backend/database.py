@@ -83,6 +83,10 @@ class Database:
             async with conn.transaction():
                 yield conn
 
+    @staticmethod
+    def first_image(images_json: Optional[str]) -> str:
+        return next((x for x in json.loads(images_json or "[]") if x), "")
+
     async def clear_product_data(self):
         """Erases this shop's products, raw items, jobs and post log."""
         for table in ("products", "products_raw", "pipeline_products", "jobs", "post_log"):

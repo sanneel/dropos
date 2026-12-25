@@ -15,6 +15,7 @@ async function renderSettings(section) {
     <section class="card" id="set-replies"><h2>${t('settings.replies')}</h2>${repliesForm(s)}</section>
     <section class="card" id="set-shop"><h2>${t('settings.shop')}</h2>${shopForm(s)}</section>
     <section class="card" id="set-account"><h2>${t('settings.account')}</h2>
+      ${fieldRow(t('owner_name'), `<input type="text" id="f-owner_name" maxlength="60" autocomplete="given-name" value="${escHtml(s.owner_name)}" onchange="saveShopField(this)"/>`)}
       <div class="setting"><div>${escHtml(me.email)}</div><button class="btn" onclick="logout()">${t('logout')}</button></div>
       <div class="setting"><div>${t('language')}</div><div>${langSwitch()}</div></div>
       ${s.advanced_mode ? `<label class="setting"><div>${t('settings.old_tools')}</div>${toggleHtml('set-advanced', s.show_advanced, 'toggleAdvanced(this.checked)')}</label>`
@@ -38,7 +39,7 @@ function shopForm(s) {
 function saveShopField(el) {
   const key = el.id.slice(2), value = el.value.trim();
   if (key === 'store_name' && !value) { el.value = settingsData.store_name; return; }
-  saveSetting({ [key]: value });
+  saveSetting({ [key]: value }).then(renderSidebar);
 }
 
 // ── Replies ─────────────────────────────────────────────────────────────────

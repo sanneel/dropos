@@ -10,7 +10,9 @@
   // Recorded times move with the calendar, or every chat would be closed after a day
   const moved = recorded.then(all => {
     const newest = Math.max(...all['/api/inbox/conversations?show=all'].items.map(c => Date.parse(c.last_message_at)));
-    const shift = Date.now() - 300000 - newest;
+    const shift = Date.now() - 300000 - newest, yesterday = new Date(Date.now() - 86400000).toLocaleDateString('sv');
+    const days = all['/api/overview'].sales.days, dayShift = Date.parse(yesterday) - Date.parse(days[6].day);
+    days.forEach(d => { d.day = new Date(Date.parse(d.day) + dayShift).toISOString().slice(0, 10); });
     return JSON.parse(JSON.stringify(all), (_, v) => typeof v === 'string' && /^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(v) ? new Date(Date.parse(v) + shift).toISOString() : v);
   });
 

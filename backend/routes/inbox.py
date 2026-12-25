@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 import activity
 import conversations
 import messaging
+import orders
 import shop_settings
 from config.platform import is_production
 from database import db
@@ -132,6 +133,8 @@ async def change(conversation_id: int, body: Change):
 async def delete_conversation(conversation_id: int):
     """For a customer who asks the shop to forget them."""
     await _conversation(conversation_id)
+    if not await orders.forget_customer(conversation_id):
+        raise HTTPException(409, "Ship or cancel this customer's order first.")
     await db.execute("DELETE FROM conversations WHERE workspace_id=:ws AND id=$1", conversation_id)
     return {"ok": True}
 
@@ -148,6 +151,15 @@ async def save_order(conversation_id: int, body: Order):
     await _conversation(conversation_id)
     await conversations.replace_order(conversation_id, body.model_dump())
     return await conversations.detail(conversation_id)
+
+
+@router.get("/conversations/{conversation_id}/photo")
+async def photo(conversation_id: int):
+    url = (await _conversation(conversation_id))["photo_url"]
+    if not url:
+        raise HTTPException(404, "Not found")
+    data, kind = await public_images.fetch(url)
+    return Response(data, media_type=kind, headers={"Cache-Control": "private, max-age=86400"})
 
 
 @router.get("/messages/{message_id}/attachments/{index}")

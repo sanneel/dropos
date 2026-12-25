@@ -57,6 +57,7 @@ DEFAULTS = {
     "shop_returns": "",
     "shop_hours": "",
     "shop_tone": "",
+    "owner_name": "",
     "ai_reply_mode": "suggest",
     "ai_disclosure": True,
     "advanced_mode": False,

@@ -19,7 +19,7 @@ from tenancy import use_workspace
 
 PHOTOS = Path(__file__).resolve().parent / "sample_photos"
 MARK = "review_account"
-SHOP = {"store_name": "nore sample shop", "shop_delivery": "Tbilisi 5 GEL, 1 to 2 days. Regions 9 GEL, 3 to 5 days.",
+SHOP = {"store_name": "Nore sample shop", "shop_delivery": "Tbilisi 5 GEL, 1 to 2 days. Regions 9 GEL, 3 to 5 days.",
         "shop_payment": "Bank transfer or cash", "shop_returns": "Within 14 days", "shop_hours": "Every day, 11:00 to 20:00",
         "shop_tone": "Friendly and short"}
 PRODUCTS = [

@@ -1,0 +1,5 @@
+@font-face { font-family: 'Nore Serif'; src: url('fonts/fraunces.woff2') format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212; }
+@font-face { font-family: 'Nore Serif'; src: url('fonts/noto-serif-georgian.woff2') format('woff2'); font-weight: 400 600; font-display: swap; unicode-range: U+10A0-10FF, U+1C90-1CBA, U+1CBD-1CBF; }
+@font-face { font-family: 'Nore Sans'; src: url('fonts/noto-sans.woff2') format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+2000-206F, U+20AC, U+2122, U+2212; }
+@font-face { font-family: 'Nore Sans'; src: url('fonts/noto-sans-georgian.woff2') format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+10A0-10FF, U+1C90-1CBA, U+1CBD-1CBF; }
+@font-face { font-family: 'Nore Sans'; src: url('fonts/noto-sans-lari.woff2') format('woff2'); font-weight: 400 700; font-display: swap; unicode-range: U+20BE; }

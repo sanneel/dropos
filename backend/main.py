@@ -81,6 +81,7 @@ from routes import cook as cook_routes
 from routes import inbox as inbox_routes
 from routes import instagram as instagram_routes
 from routes import instagram_legacy
+from routes import orders as orders_routes
 from routes import public as public_routes
 from utils.google_auth import configure_google_credentials_from_env
 from worker import run_worker_loop, process_queued_items
@@ -300,6 +301,7 @@ app.include_router(instagram_routes.router)
 app.include_router(instagram_legacy.router)
 app.include_router(inbox_routes.router)
 app.include_router(cook_routes.router)
+app.include_router(orders_routes.router)
 app.include_router(public_routes.router)
 
 # ── Routes & Mounts ────────────────────────────────────────────────────────
@@ -416,6 +418,7 @@ class ProductUpdate(BaseModel):
 
 class SettingsUpdate(BaseModel):
     store_name: Optional[str] = None
+    owner_name: Optional[str] = None
     niche: Optional[str] = None
     min_margin: Optional[float] = None
     min_score: Optional[float] = None

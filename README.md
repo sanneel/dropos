@@ -1,13 +1,14 @@
-# nore.ge
+# Nore
 
 An Instagram inbox for shops. Customers write, AI answers from the shop's own products and prices,
-and **nore Cook** finds new products and posts them. The internal name is still DropOS in places
+the owner confirms orders, and **Cook** finds new products and posts them. The internal name is still DropOS in places
 (`DROPOS_*` variables, the database).
 
 1. The owner signs up and connects Instagram on Meta's page.
 2. Direct messages land in the **Inbox**. AI suggests a reply, or sends it if the owner turned that on.
-3. In **nore Cook** the owner searches or pastes a link, and posts a product.
-4. A customer asks about that post, and the AI already knows the price.
+3. When a customer wants to buy, the owner presses **Confirm order** in the chat. That is the sale: it shows in
+   **Orders** (To pack, Packing, Shipped, Cancelled) and in the numbers on **Overview**.
+4. In **Cook** the owner searches or pastes a link, and posts a product. A customer asks about that post, and the AI already knows the price.
 
 ## Run it on your computer
 

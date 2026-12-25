@@ -1,7 +1,10 @@
 /* Posts: what waits, what is on Instagram, what failed. */
 
+function newPostButton() { return `<button class="btn btn-primary" onclick="newPost()" aria-label="${t('new_post')}">${IC.plus}<span>${t('new_post')}</span></button>`; }
+
 async function renderPosts() {
-  setTitle(t('nav.posts')); setActions('');
+  setTitle(t('nav.posts'));
+  setActions(newPostButton());
   $('content').innerHTML = loadingState();
   await loadPosts();
 }
@@ -10,7 +13,7 @@ async function loadPosts() {
   if (currentPage !== 'posts') return;
   const open = items.filter(p => p.status !== 'posted').sort((a, b) => a.scheduled_at < b.scheduled_at ? -1 : 1), out = items.filter(p => p.status === 'posted');
   $('content').innerHTML = items.length ? `<div class="narrow">${open.length ? `<section class="card posts">${open.map(_post).join('')}</section>` : ''}${out.length ? `<section class="card posts">${out.map(_post).join('')}</section>` : ''}</div>`
-    : emptyState(IC.posts, t('posts.empty'), '', `<button class="btn btn-primary" onclick="navigate('cook')">${t('nav.cook')}</button>`);
+    : emptyState(IC.photo, t('posts.empty'));
 }
 function _post(p) {
   const line = {
@@ -22,7 +25,7 @@ function _post(p) {
     posting: '', posted: /\/mock_/.test(p.url) || !p.url ? '' : `<a class="btn" href="${escHtml(safeUrl(p.url))}" target="_blank" rel="noopener noreferrer">Instagram</a>`,
     failed: `<button class="btn" onclick="postNow(this, ${p.id})">${t('retry')}</button><button class="btn btn-ghost" onclick="cancelPost(this, ${p.id})">${t('cook.remove')}</button>`,
   }[p.status];
-  return `<div class="post">${p.image ? `<img src="${imageUrl(p.image)}" alt="" loading="lazy"/>` : `<i class="nopic">${IC.photo}</i>`}
+  return `<div class="post">${productPhoto(p.image)}
     <div><b>${escHtml(p.title)}</b><span>${line}</span></div><div class="acts">${actions}</div></div>`;
 }
 async function postNow(btn, id) {
@@ -40,7 +43,7 @@ async function watchPost(id) {
     if (p.status === 'scheduled' || p.status === 'posting') continue;
     if (p.status === 'posted') toast(t('posts.posted')); else toast(t(`posts.error.${p.error}`), 'error', 6000);
     if (currentPage === 'posts') loadPosts().catch(() => {});
-    if (currentPage === 'cook') loadCook(true).catch(() => {});
+    if (cookTab()) loadCook(true).catch(() => {});
     return;
   }
 }

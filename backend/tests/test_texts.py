@@ -4,8 +4,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "frontend" / "assets"
-PAGES = [p for p in ("core.js", "inbox.js", "cook.js", "posts.js", "settings.js", "welcome.js") if (ASSETS / p).exists()]
-ROUTES = ("auth.py", "inbox.py", "instagram.py", "cook.py")
+PAGES = [p for p in ("core.js", "overview.js", "orders.js", "inbox.js", "cook.js", "posts.js", "settings.js", "welcome.js") if (ASSETS / p).exists()]
+ROUTES = ("auth.py", "inbox.py", "instagram.py", "cook.py", "orders.py")
 NOT_FOR_SHOPS = {"Invalid JSON", "Invalid signed request", "Forbidden", "Invalid signature",
                  "This is the platform owner's shop. It cannot be deleted here."}
 
@@ -24,7 +24,7 @@ def test_every_text_has_both_languages():
     assert used - set(known) == set()
     assert [k for k, (en, ka) in known.items() if set(re.findall(r"\{\w+\}", en)) != set(re.findall(r"\{\w+\}", ka))] == []
     prefixes = tuple(re.findall(r"`([\w.]+\.)\$\{", source))
-    assert [k for k in known if k not in used and not k.startswith(prefixes) and f"'{k}'" not in source and not k.startswith(("server.", "shop_", "cook.tab."))] == []
+    assert [k for k in known if k not in used and not k.startswith(prefixes) and f"'{k}'" not in source and not k.startswith(("server.", "shop_", "cook.tab.", "orders.tab."))] == []
 
 
 def test_errors_a_shop_can_see_are_translated():

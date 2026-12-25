@@ -21,7 +21,7 @@ _ORIGINAL_TABLES = (
 )
 # Deleting a workspace empties all of these. The guard in database.py covers them too.
 TENANT_TABLES = _ORIGINAL_TABLES + ("workspace_settings", "instagram_accounts", "instagram_pending", "webhook_events",
-                                   "conversations", "messages", "order_cards", "ai_usage", "posts")
+                                   "conversations", "messages", "order_cards", "ai_usage", "posts", "orders")
 
 _UNIQUE_PER_WORKSPACE = (
     ("products", "source_id"),
@@ -45,6 +45,7 @@ async def run(conn) -> None:
     await _meta_schema(conn)
     await _inbox_schema(conn)
     await _cook_schema(conn)
+    await _orders_schema(conn)
     await _scope_tables(conn)
     await _unique_per_workspace(conn)
     if await _once(conn, "move_single_shop_to_workspace_1"):
@@ -223,6 +224,31 @@ async def _cook_schema(conn) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_posts_shop ON posts(workspace_id, id DESC);
         CREATE INDEX IF NOT EXISTS idx_posts_due ON posts(scheduled_at) WHERE status = 'scheduled';
+    """)
+
+
+async def _orders_schema(conn) -> None:
+    await conn.execute("""
+        ALTER TABLE conversations ADD COLUMN IF NOT EXISTS photo_url TEXT NOT NULL DEFAULT '';
+        ALTER TABLE conversations ADD COLUMN IF NOT EXISTS photo_at TIMESTAMPTZ;
+        CREATE TABLE IF NOT EXISTS orders (
+            id              BIGSERIAL PRIMARY KEY,
+            workspace_id    INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            number          INTEGER NOT NULL,
+            conversation_id BIGINT REFERENCES conversations(id) ON DELETE SET NULL,
+            product_id      INTEGER REFERENCES products(id) ON DELETE SET NULL,
+            title           TEXT NOT NULL,
+            total           NUMERIC(12, 2) NOT NULL CHECK (total >= 0),
+            name            TEXT NOT NULL DEFAULT '',
+            phone           TEXT NOT NULL DEFAULT '',
+            address         TEXT NOT NULL DEFAULT '',
+            status          TEXT NOT NULL DEFAULT 'to_pack' CHECK (status IN ('to_pack', 'packing', 'shipped', 'cancelled')),
+            created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+            updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+            UNIQUE (workspace_id, number)
+        );
+        CREATE INDEX IF NOT EXISTS idx_orders_shop ON orders(workspace_id, created_at);
+        CREATE INDEX IF NOT EXISTS idx_orders_conversation ON orders(conversation_id);
     """)
 
 

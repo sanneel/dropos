@@ -1,4 +1,4 @@
-"""Saves what a running nore.ge (AUTH_DISABLED=1, filled by seed.py) answers to its own pages, for the static demo.
+"""Saves what a running Nore (AUTH_DISABLED=1, filled by seed.py) answers to its own pages, for the static demo.
 
     python demo/tools/record.py http://localhost:8000
 """
@@ -10,7 +10,8 @@ from pathlib import Path
 import httpx
 
 DEMO = Path(__file__).resolve().parent.parent
-PATHS = ["/api/auth/status", "/api/auth/me", "/api/settings", "/api/inbox/counts", "/api/posts",
+PATHS = ["/api/auth/status", "/api/auth/me", "/api/settings", "/api/inbox/counts", "/api/posts", "/api/overview", "/api/best-seller",
+         *(f"/api/orders?show={show}" for show in ("open", "shipped", "all")),
          *(f"/api/inbox/conversations?show={show}" for show in ("needs_you", "orders", "all")),
          *(f"/api/cook?tab={tab}" for tab in ("find", "saved", "on_sale"))]
 

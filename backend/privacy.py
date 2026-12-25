@@ -26,6 +26,8 @@ async def forget_old_messages() -> int:
         return 0
     async with db.transaction() as conn:
         gone = await conn.fetch("DELETE FROM conversations WHERE last_message_at < now() - make_interval(days => $1) RETURNING id", days)
+        await conn.execute("""UPDATE orders SET name='', phone='', address=''
+                              WHERE status IN ('shipped', 'cancelled') AND updated_at < now() - make_interval(days => $1)""", days)
         # The table the single shop version used. Its rows live on in conversations.
         await conn.execute("DELETE FROM inbox_messages WHERE NULLIF(received_at,'')::timestamptz < now() - make_interval(days => $1)", days)
     if gone:
@@ -45,6 +47,7 @@ async def retention_loop() -> None:
 async def erase_instagram_data(workspace_id: int) -> None:
     """The connection, its token and every message that came through it."""
     async with db.transaction() as conn:
+        await conn.execute("UPDATE orders SET name='', phone='', address='' WHERE workspace_id=$1", workspace_id)
         for table in _INSTAGRAM_DATA:
             await conn.execute(f"DELETE FROM {table} WHERE workspace_id=$1", workspace_id)
         await conn.execute("UPDATE products SET instagram_media_id='', instagram_url='' WHERE workspace_id=$1", workspace_id)

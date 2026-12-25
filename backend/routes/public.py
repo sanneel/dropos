@@ -14,15 +14,15 @@ _PAGES = Path(__file__).resolve().parent.parent / "pages"
 _UPDATED = {"en": "25 December 2026", "ka": "2026 წლის 25 დეკემბერი"}
 
 _TITLES = {
-    "landing": ("nore.ge, Instagram inbox for shops", "nore.ge, Instagram-ის ჩატები მაღაზიებისთვის"),
+    "landing": ("Nore, Instagram inbox for shops", "Nore, Instagram-ის ჩატები მაღაზიებისთვის"),
     "privacy": ("Privacy policy", "კონფიდენციალურობის პოლიტიკა"),
     "terms": ("Terms of use", "გამოყენების პირობები"),
     "data-deletion": ("How to delete your data", "როგორ წავშალოთ მონაცემები"),
 }
 _WORDS = {
-    "en": {"DESCRIPTION": "Messages, products and posts of your Instagram shop in one place.",
+    "en": {"DESCRIPTION": "Messages, orders and posts of your Instagram shop in one place.",
            "SIGN_IN": "Sign in", "PRIVACY": "Privacy", "TERMS": "Terms", "DELETION": "Data deletion"},
-    "ka": {"DESCRIPTION": "თქვენი Instagram მაღაზიის ჩატები, პროდუქტები და პოსტები ერთ სივრცეში.",
+    "ka": {"DESCRIPTION": "თქვენი Instagram მაღაზიის ჩატები, შეკვეთები და პოსტები ერთ სივრცეში.",
            "SIGN_IN": "შესვლა", "PRIVACY": "კონფიდენციალურობა", "TERMS": "პირობები", "DELETION": "მონაცემების წაშლა"},
 }
 _COMPANY = {"COMPANY_NAME": "[COMPANY NAME]", "COMPANY_ID": "[COMPANY ID]", "EMAIL": "[EMAIL]", "ADDRESS": "[ADDRESS]"}
@@ -42,9 +42,9 @@ def _company() -> dict:
 def _retention(lang: str) -> str:
     days = privacy.retention_days()
     if lang == "ka":
-        return f"მიმოწერა: ბოლო შეტყობინებიდან {days} დღე." if days else \
+        return f"მიმოწერა: ბოლო შეტყობინებიდან {days} დღე. მომხმარებლის მონაცემები გაგზავნილ ან გაუქმებულ შეკვეთაში: ასევე {days} დღე." if days else \
             "შეტყობინებები: სანამ მაღაზია ანგარიშს წაშლის ან წაშლა მოითხოვება."
-    return f"Conversations: {days} days after the last message." if days else \
+    return f"Conversations: {days} days after the last message. The customer's details in a sent or cancelled order: also {days} days." if days else \
         "Messages: until the shop deletes its account or deletion is requested."
 
 
@@ -67,7 +67,7 @@ def _render(lang: str, title: str, body: str, path: str = "", kind: str = "text"
 def _page(name: str, lang: str) -> HTMLResponse:
     title = _TITLES[name][lang == "ka"]
     landing = name == "landing"
-    return _render(lang, title if landing else f"{title} | nore.ge", (_PAGES / f"{name}.{lang}.html").read_text(encoding="utf-8"),
+    return _render(lang, title if landing else f"{title} | Nore", (_PAGES / f"{name}.{lang}.html").read_text(encoding="utf-8"),
                    "" if landing else f"/{name}", "landing" if landing else "text")
 
 
@@ -93,15 +93,15 @@ async def robots():
 async def deletion_status(code: str):
     request = await privacy.deletion_status(code)
     if not request:
-        return _render("en", "Data deletion request | nore.ge", "<h1>Data deletion request</h1><p>We do not know this confirmation code.</p>",
+        return _render("en", "Data deletion request | Nore", "<h1>Data deletion request</h1><p>We do not know this confirmation code.</p>",
                        "/data-deletion", status_code=404)
     asked = request["requested_at"].strftime("%d %B %Y")
-    en, ka = (("The Instagram connection, its access token and all messages received through it have been deleted from nore.ge. "
+    en, ka = (("The Instagram connection, its access token and all messages received through it have been deleted from Nore. "
                "Backups that contain them are deleted within {{BACKUP_DAYS}} days.",
-               "Instagram-თან კავშირი, წვდომის გასაღები და ამ კავშირით მიღებული ყველა შეტყობინება nore.ge-დან წაშლილია. "
+               "Instagram-თან კავშირი, წვდომის გასაღები და ამ კავშირით მიღებული ყველა შეტყობინება Nore-დან წაშლილია. "
                "სარეზერვო ასლები, რომლებშიც ისინი შედის, {{BACKUP_DAYS}} დღეში წაიშლება.")
               if request["status"] == "done" else
               ("We could not match this request to a connected Instagram account, so a person is checking it by hand.",
                "მოთხოვნა ვერცერთ დაკავშირებულ Instagram ანგარიშს ვერ დავუკავშირეთ, ამიტომ მას ადამიანი ამოწმებს."))
-    return _render("en", "Data deletion request | nore.ge", f"""<h1>Data deletion request</h1>
+    return _render("en", "Data deletion request | Nore", f"""<h1>Data deletion request</h1>
 <p>Received on {asked}. Confirmation code: <code>{escape(code)}</code></p><p>{en}</p><p lang="ka">{ka}</p>""", "/data-deletion")
