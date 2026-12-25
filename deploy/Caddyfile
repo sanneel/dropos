@@ -1,0 +1,4 @@
+{$PUBLIC_BASE_URL} {
+	encode gzip
+	reverse_proxy dropos:8000
+}

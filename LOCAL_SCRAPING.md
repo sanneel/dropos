@@ -1,8 +1,8 @@
-# Scraping on your PC for a hosted DropOS
+# Scraping on your PC for a hosted nore.ge
 
-You only need this when DropOS itself runs on a server that cannot scrape
+You only need this when nore.ge itself runs on a server that cannot scrape
 (datacenter IP blocked by CSSBuy, no browser in the container…). If you run
-DropOS on your own PC with `start.sh` / `start.bat`, scraping already happens
+nore.ge on your own PC with `start.sh` / `start.bat`, scraping already happens
 locally — skip this file.
 
 ## Hosted instance setup

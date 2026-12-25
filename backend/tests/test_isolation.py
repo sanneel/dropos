@@ -205,7 +205,8 @@ def test_every_table_with_shop_data_is_guarded_and_erased(clean):
 
 
 CROSS_SHOP = ("FROM posts WHERE status='posting'", "kind='search' AND status IN ('queued','scraping') AND id<$1", "WHERE kind='search' AND status IN ('scraping', 'ai_review')", "{where}", "WHERE ig_user_id=$1", "WHERE login_type=$1", "UPDATE webhook_events SET attempts", "FROM webhook_events WHERE", "UPDATE conversations SET ai_locked_until = now()", "UPDATE conversations SET status='needs_you', reason='send_failed' WHERE id",
-              "WHERE status='sending' AND sent_at <", "FROM messages m\n            WHERE m.conversation_id = c.id", "WHERE expires_at < now()")   # built from parts, or meant to find the shop
+              "WHERE status='sending' AND sent_at <", "FROM messages m\n            WHERE m.conversation_id = c.id", "WHERE expires_at < now()",
+              "FROM conversations WHERE last_message_at <", "FROM inbox_messages WHERE NULLIF(received_at")   # built from parts, or meant to find the shop
 
 
 def test_every_query_in_the_code_names_the_shop():

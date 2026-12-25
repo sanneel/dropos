@@ -280,6 +280,7 @@ let authMode = 'login';
 async function renderLogin(mode) {
   if (mode) authMode = mode;
   else {
+    if (location.hash === '#signup') authMode = 'signup';
     try { const st = await fetch(API + '/auth/status').then(r => r.ok ? r.json() : null); if (st?.needs_setup) authMode = 'setup'; else if (authMode === 'setup') authMode = 'login'; } catch(e) {}
   }
   const isNew = authMode !== 'login';
@@ -297,6 +298,7 @@ async function renderLogin(mode) {
       ${authMode === 'setup' ? '' : `<p class="login-switch">${t(isNew ? 'auth.have' : 'auth.new')}
         <a href="#" onclick="renderLogin('${isNew ? 'login' : 'signup'}');return false">${t(isNew ? 'auth.login.title' : 'auth.create')}</a></p>`}
       <div class="login-foot">${langSwitch()}</div>
+      <p class="login-switch legal">${['terms', 'privacy'].map(p => `<a href="${lang === 'ka' ? '/ka' : ''}/${p}" target="_blank" rel="noopener">${t(`legal.${p}`)}</a>`).join('')}</p>
     </div>`;
 }
 async function submitAuth(ev) {
@@ -335,7 +337,7 @@ function _handleReturnFlags() {
 
 async function loadSettings() {
   settingsData = await api('/settings');
-  if (settingsData.advanced_mode && settingsData.show_advanced && !ADVANCED_PAGES.length) await loadScript('assets/advanced.js?v=41').then(() => loadAdvanced());
+  if (settingsData.advanced_mode && settingsData.show_advanced && !ADVANCED_PAGES.length) await loadScript('assets/advanced.js?v=42').then(() => loadAdvanced());
   return settingsData;
 }
 async function bootApp() {

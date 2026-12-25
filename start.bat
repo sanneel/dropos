@@ -8,7 +8,7 @@ set LOG_FILE=%SCRIPT_DIR%backend.log
 set URL=http://localhost:8000
 
 echo.
-echo   DropOS Backoffice
+echo   nore.ge
 echo   -------------------------------
 
 :: Find Python
@@ -90,7 +90,7 @@ for /f "tokens=5" %%P in ('netstat -ano ^| findstr ":8000 " ^| findstr "LISTENIN
 )
 :pid_saved
 echo.
-echo   DropOS is running!
+echo   nore.ge is running!
 echo   Dashboard: %URL%
 echo   Logs:      %LOG_FILE%
 echo   Stop:      stop.bat

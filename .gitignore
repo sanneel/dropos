@@ -22,3 +22,6 @@ backend/data/
 
 # Static demo build output (demo/build.sh)
 dist/
+
+# Daily backups (docker-compose.yml)
+backups/

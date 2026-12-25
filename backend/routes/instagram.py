@@ -62,7 +62,7 @@ async def oauth_callback(request: Request, code: Optional[str] = None, state: Op
                          error: Optional[str] = None):
     """Meta sends the browser back here. Always ends on the Instagram settings page."""
     def back(outcome: str) -> RedirectResponse:
-        resp = RedirectResponse(f"/?ig={outcome}#settings/instagram", status_code=303)
+        resp = RedirectResponse(f"/app?ig={outcome}#settings/instagram", status_code=303)
         resp.delete_cookie(_STATE_COOKIE, path=_COOKIE_PATH)
         return resp
 

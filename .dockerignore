@@ -1,0 +1,11 @@
+.git
+.env
+data
+backend/data
+backups
+dist
+**/__pycache__
+*.log
+tskvili_workspace
+backend/*_session.json
+backend/*_cookies.json

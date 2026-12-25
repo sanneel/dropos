@@ -16,7 +16,6 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from pythonjsonlogger import jsonlogger
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
@@ -66,12 +65,14 @@ import publishing
 import instagram_connect
 import instagram_private
 import link_import
+import log_setup
 import fx
 import sheets
 import shop_settings
 import ai_assistant
 import decision_memory
 import preference_analyzer
+import privacy
 import reply_ai
 import webhook_queue
 import workspaces
@@ -84,31 +85,8 @@ from routes import public as public_routes
 from utils.google_auth import configure_google_credentials_from_env
 from worker import run_worker_loop, process_queued_items
 
-# ── Logging ────────────────────────────────────────────────────────────────
 log = logging.getLogger(__name__)
-
-
-def _setup_app_logging():
-    """Configure structured JSON logging."""
-    logger = logging.getLogger()
-    logger.setLevel(logging.INFO)
-
-    for handler in logger.handlers[:]:
-        logger.removeHandler(handler)
-
-    logHandler = logging.StreamHandler(sys.stdout)
-    formatter = jsonlogger.JsonFormatter('%(asctime)s %(levelname)s %(name)s %(message)s')
-    logHandler.setFormatter(formatter)
-    logger.addHandler(logHandler)
-
-    for name in ("runner", "scraper_cssbuy", "filter_engine", "enrichment", "scorer", "__main__", "fastapi", "uvicorn"):
-        lg = logging.getLogger(name)
-        lg.setLevel(logging.INFO)
-        lg.propagate = True
-    # httpx logs full request addresses, and Meta takes tokens as query parameters.
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-
-_setup_app_logging()
+log_setup.setup()
 
 # ── Globals & Constants ───────────────────────────────────────────────────
 _scheduler = None
@@ -204,6 +182,7 @@ async def _start_background() -> None:
     _start(reply_ai.run_loop())
     _start(cook.run_loop())
     _start(publishing.run_loop())
+    _start(privacy.retention_loop())
     _start(webhook_queue.run_loop(instagram_routes.handle_event))
 
     _scheduler = create_scheduler()
@@ -300,7 +279,7 @@ async def session_middleware(request: Request, call_next):
 
 @app.middleware("http")
 async def ensure_db_middleware(request: Request, call_next):
-    if not _db_ready and request.url.path.startswith(("/api/", "/shop", "/health")):
+    if not _db_ready and request.url.path.startswith(("/api/", "/shop", "/data-deletion/")):
         await _ensure_db()
     return await call_next(request)
 
@@ -341,11 +320,7 @@ async def spa_fallback(request: Request, exc: HTTPException):
 async def version():
     return {"auth": "bearer", "version": "v12"}
 
-@app.get("/robots.txt", response_class=PlainTextResponse)
-async def robots_txt():
-    return "User-agent: *\nAllow: /\nUser-agent: facebookexternalhit\nAllow: /\n"
-
-@app.get("/")
+@app.get("/app")
 async def root():
     """Backoffice (Admin Dashboard)."""
     # Try both backend/frontend and PROJECT_ROOT/frontend (admin is often moved around)
@@ -1536,10 +1511,10 @@ async def import_clip(request: Request, token: str = Form(""), url: str = Form("
         log.warning("Browser-button import failed for %s: %s", parsed.hostname, exc)
         product = None
     if not product:
-        return RedirectResponse("/?imported=none#scans/link", status_code=303)
+        return RedirectResponse("/app?imported=none#scans/link", status_code=303)
     with use_workspace(workspace_id):
         stored = await _store_imported_product(product, None)
-    return RedirectResponse(f"/?imported={stored['product']['id']}#review/queue", status_code=303)
+    return RedirectResponse(f"/app?imported={stored['product']['id']}#review/queue", status_code=303)
 
 
 # ── Background Helpers ────────────────────────────────────────────────────────
@@ -1616,6 +1591,11 @@ async def _in_workspace(workspace_id: int, func, *args) -> None:
 
 @app.get("/health")
 async def health():
-    return {"status": "ok"}
+    try:
+        await asyncio.wait_for(db.system_fetchval("SELECT 1 /* no shop data */"), 4)
+    except Exception as exc:
+        log.error("The database does not answer: %s", type(exc).__name__)
+        return JSONResponse({"status": "error", "database": "down"}, status_code=503)
+    return {"status": "ok", "database": "ok"}
 
 

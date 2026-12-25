@@ -1,6 +1,6 @@
 #!/bin/bash
 
-# DropOS — Start Script
+# nore.ge, start script
 # Usage: ./start.sh
 # Loads .env (if present), starts the backend on :8000 and opens the backoffice.
 
@@ -9,7 +9,7 @@ set -e
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BACKEND_DIR="$SCRIPT_DIR/backend"
 PID_FILE="$SCRIPT_DIR/.backend.pid"
-URL="http://localhost:8000"
+URL="http://localhost:8000/app"
 
 GREEN='\033[0;32m'
 CYAN='\033[0;36m'
@@ -36,7 +36,7 @@ else
 fi
 
 echo ""
-echo -e "${BOLD}  DropOS Backoffice${NC}"
+echo -e "${BOLD}  nore.ge${NC}"
 echo -e "  ${CYAN}-------------------------------${NC}"
 echo -e "  ${CYAN}Python: $($PY --version)${NC}"
 
@@ -81,17 +81,17 @@ BACKEND_PID=$!; echo $BACKEND_PID > "$PID_FILE"
 
 # Wait for backend to be ready (up to 20s)
 for i in {1..40}; do
-  curl -s "$URL/health" >/dev/null 2>&1 && break
+  curl -s "http://localhost:8000/health" >/dev/null 2>&1 && break
   sleep 0.5
 done
 
-if ! curl -s "$URL/health" >/dev/null 2>&1; then
+if ! curl -s "http://localhost:8000/health" >/dev/null 2>&1; then
   echo -e "  ${RED}Backend failed to start. Check backend.log for errors.${NC}"
   tail -n 40 "$SCRIPT_DIR/backend.log"
   exit 1
 fi
 
-echo -e "  ${GREEN}DropOS is running!${NC}"
+echo -e "  ${GREEN}nore.ge is running!${NC}"
 echo -e "  Dashboard: $URL"
 echo -e "  Logs:      tail -f $SCRIPT_DIR/backend.log"
 echo -e "  Stop:      ./stop.sh"

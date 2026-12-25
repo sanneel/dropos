@@ -41,6 +41,15 @@ def webhook_verify_token() -> str:
     return env("META_WEBHOOK_VERIFY_TOKEN") or env("INSTAGRAM_WEBHOOK_TOKEN")
 
 
+def number(name: str, default: int) -> int:
+    raw = env(name)
+    return int(raw) if raw.isdigit() else default
+
+
+def backup_days() -> int:
+    return number("BACKUP_DAYS", 14)
+
+
 def app_secrets() -> list[str]:
     """Every secret Meta may sign with. Which one depends on the login type."""
     return [s for s in dict.fromkeys((env("META_APP_SECRET"), env("INSTAGRAM_APP_SECRET"))) if s]

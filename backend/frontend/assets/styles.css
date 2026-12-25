@@ -170,6 +170,7 @@ body.is-login #content { display: flex; padding: 24px 16px; }
 .login-error { margin-bottom: 12px; padding: 10px 12px; background: var(--red-d); color: var(--red); border-radius: var(--r); font-size: 14px; }
 .login-switch { margin-top: 18px; text-align: center; color: var(--t3); }
 .login-foot { margin-top: 20px; }
+.legal { display: flex; justify-content: center; gap: 20px; font-size: 14px; }
 
 /* Inbox */
 body[data-page=inbox]:not(.is-login) #content { overflow: hidden; display: flex; flex-direction: column; padding-bottom: 20px; }

@@ -1,4 +1,4 @@
-# DropOS — backend + SPA in one container.
+# nore.ge: backend and pages in one container.
 # The Playwright base image ships Chromium and its system libraries so the
 # CSSBuy scraper works headless inside the container.
 FROM mcr.microsoft.com/playwright/python:v1.49.0-noble

@@ -1,16 +1,45 @@
 """Deleting what we hold about an Instagram account, and proof that it happened."""
 
+import asyncio
 import logging
 import secrets
 from typing import Optional
 
 import alerts
+from config import platform
 from database import db
 
 log = logging.getLogger(__name__)
 
 # Children before parents.
 _INSTAGRAM_DATA = ("posts", "order_cards", "messages", "conversations", "webhook_events", "inbox_messages", "comment_reply_log", "instagram_pending", "instagram_accounts")
+
+
+def retention_days() -> int:
+    """0 keeps conversations until the shop or Meta asks for deletion."""
+    return platform.number("MESSAGE_RETENTION_DAYS", 0)
+
+
+async def forget_old_messages() -> int:
+    days = retention_days()
+    if not days:
+        return 0
+    async with db.transaction() as conn:
+        gone = await conn.fetch("DELETE FROM conversations WHERE last_message_at < now() - make_interval(days => $1) RETURNING id", days)
+        # The table the single shop version used. Its rows live on in conversations.
+        await conn.execute("DELETE FROM inbox_messages WHERE NULLIF(received_at,'')::timestamptz < now() - make_interval(days => $1)", days)
+    if gone:
+        log.info("Deleted %d conversations older than %d days", len(gone), days)
+    return len(gone)
+
+
+async def retention_loop() -> None:
+    while True:
+        try:
+            await forget_old_messages()
+        except Exception as exc:
+            log.error("Old conversations were not deleted: %s", type(exc).__name__)
+        await asyncio.sleep(6 * 3600)
 
 
 async def erase_instagram_data(workspace_id: int) -> None:

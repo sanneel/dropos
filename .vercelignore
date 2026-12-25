@@ -13,3 +13,6 @@ data/
 .env
 tskvili_workspace/
 start_bat_output.txt
+backups/
+docs/
+deploy/

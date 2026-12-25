@@ -39,6 +39,8 @@ const TEXT = {
   'auth.have': ['Already have an account?', 'უკვე გაქვთ ანგარიში?'],
   'auth.new': ['New here?', 'პირველად ხართ?'],
   'auth.create': ['Create an account', 'შექმენით ანგარიში'],
+  'legal.terms': ['Terms', 'პირობები'],
+  'legal.privacy': ['Privacy', 'კონფიდენციალურობა'],
   'auth.too_many': ['Too many attempts. Try again later.', 'ძალიან ბევრი მცდელობა. სცადეთ მოგვიანებით.'],
 
   'ig.connect': ['Connect Instagram', 'Instagram-ის დაკავშირება'],

@@ -99,7 +99,7 @@ def test_login_opens_the_unified_dialog(shop, meta):
 
 
 def test_one_account_connects_straight_away(shop, meta):
-    assert connect(shop) == "/?ig=connected#settings/instagram"
+    assert connect(shop) == "/app?ig=connected#settings/instagram"
     saved = account(shop)
     assert saved["ig_user_id"] == "178411" and saved["access_token"] == "BISU-1" and saved["login_type"] == "unified"
     assert saved["client_business_id"] == "biz-1" and saved["meta_user_id"] == "system-user-1"
@@ -119,25 +119,25 @@ def test_a_token_without_expiry_is_kept_without_one(shop, meta):
 
 def test_the_redirect_address_is_added_when_meta_asks_for_it(shop, meta):
     meta.needs_redirect_uri = True
-    assert connect(shop).startswith("/?ig=connected")
+    assert connect(shop).startswith("/app?ig=connected")
     first, second = meta.find("GET", "/oauth/access_token")
     assert "redirect_uri" not in first.url.params
     assert second.url.params["redirect_uri"] == "https://dropos.test/api/instagram/oauth/callback"
 
 
 def test_a_bad_code_connects_nothing(shop, meta):
-    assert connect(shop, "bad").startswith("/?ig=failed")
+    assert connect(shop, "bad").startswith("/app?ig=failed")
     assert account(shop) is None
 
 
 def test_no_shared_account_is_explained(shop, meta):
     meta.accounts = []
-    assert connect(shop).startswith("/?ig=no_account")
+    assert connect(shop).startswith("/app?ig=no_account")
 
 
 def test_with_several_accounts_the_owner_chooses(shop, meta):
     meta.accounts = [{"id": "1", "username": "one"}, {"id": "2", "username": "two"}]
-    assert connect(shop).startswith("/?ig=choose")
+    assert connect(shop).startswith("/app?ig=choose")
     assert account(shop) is None
     settings = shop.get("/api/settings")
     assert [a["username"] for a in settings.json()["instagram"]["choose"]] == ["one", "two"]

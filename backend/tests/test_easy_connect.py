@@ -134,7 +134,7 @@ def test_coming_back_from_instagram_connects_the_shop(app):
     shop, ig = app
     resp = connect(shop)
     assert resp.status_code == 303
-    assert resp.headers["location"] == "/?ig=connected#settings/instagram"
+    assert resp.headers["location"] == "/app?ig=connected#settings/instagram"
 
     exchange = parse_qs(ig.at("api.instagram.com", "/oauth/access_token").content.decode())
     assert exchange["code"] == ["abc123"], 'the "#_" Instagram appends is removed'
@@ -166,19 +166,19 @@ def test_a_forged_stale_or_stolen_callback_is_refused(app):
 
     # another browser (no cookie) cannot finish someone else's connection
     shop.server.cookies.clear()
-    assert shop.server.get("/api/instagram/oauth/callback", params={"code": "x", "state": state}).headers["location"].startswith("/?ig=expired")
+    assert shop.server.get("/api/instagram/oauth/callback", params={"code": "x", "state": state}).headers["location"].startswith("/app?ig=expired")
     # a made-up state
-    assert shop.get("/api/instagram/oauth/callback", params={"code": "x", "state": "nope"}).headers["location"].startswith("/?ig=expired")
+    assert shop.get("/api/instagram/oauth/callback", params={"code": "x", "state": "nope"}).headers["location"].startswith("/app?ig=expired")
     # a state signed for something else
     token = shop.token
-    assert shop.get("/api/instagram/oauth/callback", params={"code": "x", "state": token}).headers["location"].startswith("/?ig=expired")
+    assert shop.get("/api/instagram/oauth/callback", params={"code": "x", "state": token}).headers["location"].startswith("/app?ig=expired")
     assert account(shop) is None
 
 
 def test_cancelling_on_instagram_changes_nothing(app):
     shop, _ = app
     resp = shop.get("/api/instagram/oauth/callback", params={"error": "access_denied", "error_reason": "user_denied"})
-    assert resp.headers["location"] == "/?ig=cancelled#settings/instagram"
+    assert resp.headers["location"] == "/app?ig=cancelled#settings/instagram"
     assert account(shop) is None
 
 
@@ -215,7 +215,7 @@ def test_when_instagram_withdraws_access_the_shop_is_asked_to_reconnect(app):
     status = shop.get("/api/settings").json()["instagram"]
     assert status["connected"] is False and status["needs_reconnect"] is True
     # one press brings it back
-    assert connect(shop).headers["location"].startswith("/?ig=connected")
+    assert connect(shop).headers["location"].startswith("/app?ig=connected")
     assert shop.get("/api/settings").json()["instagram"]["needs_reconnect"] is False
 
 
@@ -333,5 +333,5 @@ def test_the_browser_button_adds_a_product_from_another_site(app):
     assert outsider.post("/api/import/clip", data={"token": "wrong", "url": "https://store.example/item/9", "html": snapshot}).status_code == 403
     assert outsider.post("/api/import/clip", data={"token": token, "url": "javascript:alert(1)", "html": snapshot}).status_code == 400
     empty = outsider.post("/api/import/clip", data={"token": token, "url": "https://store.example/about", "html": "<title>x</title>"})
-    assert empty.headers["location"] == "/?imported=none#scans/link"
+    assert empty.headers["location"] == "/app?imported=none#scans/link"
     assert shop.run(db.count_products) == 1

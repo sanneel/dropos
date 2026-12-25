@@ -2,7 +2,7 @@ services:
   dropos:
     build: .
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     env_file:
       - path: .env
         required: false
@@ -10,11 +10,28 @@ services:
       - DATABASE_URL=postgresql://dropos:dropos@postgres:5432/dropos
       - DATABASE_SSL=disable
       - APP_ENV=production
+      - TRUSTED_PROXY_HOST=*
+      - TRUSTED_PROXY_COUNT=1
     volumes:
       - dropos_data:/data
     depends_on:
       postgres:
         condition: service_healthy
+    restart: unless-stopped
+
+  # Gets and renews the https certificate for PUBLIC_BASE_URL
+  caddy:
+    image: caddy:2-alpine
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - PUBLIC_BASE_URL=${PUBLIC_BASE_URL:-http://localhost}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+    depends_on:
+      - dropos
     restart: unless-stopped
 
   postgres:
@@ -32,6 +49,22 @@ services:
       - postgres_data:/var/lib/postgresql/data
     restart: unless-stopped
 
+  backup:
+    image: postgres:16-alpine
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    environment:
+      - DATABASE_URL=postgresql://dropos:dropos@postgres:5432/dropos
+      - BACKUP_DAYS=${BACKUP_DAYS:-14}
+    volumes:
+      - ./deploy/backup.sh:/backup.sh:ro
+      - ./backups:/backups
+      - dropos_data:/data:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    restart: unless-stopped
+
 volumes:
   postgres_data:
   dropos_data:
+  caddy_data:
