@@ -304,6 +304,11 @@ async def store_photo(data: bytes) -> str:
     return f"/api/media/{current_workspace()}/{name}"
 
 
+def drop_photo(url: str) -> None:
+    if url:
+        (shop_dir(current_workspace()) / url.rsplit("/", 1)[-1]).unlink(missing_ok=True)
+
+
 def photo_path(workspace_id: int, name: str):
     return UPLOADS_DIR / str(workspace_id) / f"{name}.jpg"
 

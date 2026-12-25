@@ -182,7 +182,7 @@ textarea { resize: vertical; line-height: 1.45; }
 .menu-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 8px; }
 .menu-item { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 0 14px; background: var(--s1); border: 1px solid var(--b1); border-radius: var(--r); font-weight: 500; text-align: left; cursor: pointer; }
 .menu-item:hover { border-color: var(--b2); }
-#toast-container { position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%); z-index: 2000; display: flex; flex-direction: column; gap: 8px; width: max-content; max-width: min(420px, calc(100vw - 32px)); pointer-events: none; }
+#toast-container { position: fixed; inset: auto auto 24px 50%; padding: 0; border: 0; background: none; overflow: visible; transform: translateX(-50%); z-index: 2000; display: flex; flex-direction: column; gap: 8px; width: max-content; max-width: min(420px, calc(100vw - 32px)); pointer-events: none; }
 .toast { padding: 12px 16px; background: var(--t1); color: #fff; border-radius: var(--r); box-shadow: var(--shadow); font-size: 14px; }
 .toast.error { background: var(--red); }
 .toast.out { opacity: 0; transition: opacity .2s; }
@@ -407,9 +407,32 @@ select.state:hover { border-color: var(--b2); }
 .post .acts { display: flex; gap: 4px; }
 
 /* First run */
-.step h2 { display: flex; align-items: center; gap: 12px; }
-.step .num { width: 28px; height: 28px; flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent-dark); font-size: 14px; }
-.step.done .num { background: var(--accent); color: var(--on-accent); }
+#sheet.guide { width: min(640px, calc(100vw - 32px)); min-height: min(480px, calc(100dvh - 48px)); }
+.guide .sheet-body { flex: 1; display: flex; flex-direction: column; }
+#guide, #guide > form { flex: 1; display: flex; flex-direction: column; }
+#guide .sheet-actions { margin-top: auto; }
+.steps { display: flex; gap: 6px; margin-bottom: 20px; }
+.steps i { flex: 1; height: 4px; border-radius: 2px; background: var(--s4); }
+.steps i.on { background: var(--accent); }
+.incoming { list-style: none; margin: 14px 0; }
+.incoming li { display: flex; align-items: center; gap: 14px; min-height: 56px; }
+.incoming li + li { border-top: 1px solid var(--b1); }
+.incoming svg { width: 20px; height: 20px; display: block; }
+.incoming span { flex: 1; }
+.incoming b { font-size: 20px; font-variant-numeric: tabular-nums; }
+.spin { width: 18px; height: 18px; margin: 1px; border: 2px solid var(--b2); border-top-color: var(--accent); border-radius: 50%; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation-duration: 4s; } }
+.found > div { display: grid; grid-template-columns: 56px 1fr 120px; align-items: center; gap: 12px; padding: 10px 0; }
+.found > div + div { border-top: 1px solid var(--b1); }
+.found img, .found .nopic { width: 56px; height: 56px; border-radius: var(--r); object-fit: cover; background: var(--s3); }
+.gel { display: flex; align-items: center; gap: 6px; }
+.gel input { min-width: 0; }
+.tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 14px; }
+.tiles button { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 16px; border: 1px solid var(--b1); border-radius: var(--r-lg); background: var(--s1); text-align: left; cursor: pointer; }
+.tiles button:hover { background: var(--s2); }
+.tiles svg { width: 22px; height: 22px; margin-bottom: 8px; color: var(--accent); }
+.tiles span { color: var(--t3); font-size: 14px; }
 
 @media (max-width: 1360px) {
   .topbar, body[data-page=overview] .topbar, #content { padding-left: 32px; padding-right: 32px; }
@@ -474,7 +497,9 @@ select.state:hover { border-color: var(--b2); }
   #toast-container { bottom: 84px; }
   .form-row { grid-template-columns: 1fr; gap: 0; }
   .sheet-actions { flex-wrap: wrap; }
-  #sheet { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; }
+  .found > div { grid-template-columns: 56px 1fr; }
+  .found .gel { grid-column: 2; max-width: 160px; }
+  #sheet, #sheet.guide { width: 100vw; max-width: none; height: 100dvh; max-height: none; border-radius: 0; }
   body[data-page=inbox]:not(.is-login) #content { padding: 0; }
   .inbox { display: flex; border: 0; border-top: 1px solid var(--b1); border-radius: 0; }
   .inbox-left, .chat { flex: 1; border: 0; }

@@ -158,7 +158,7 @@ async def receive(*, account: str, customer_id: str, meta_id: str, text: str, at
     if lead and not conv["is_lead"]:
         await activity.record("lead_received", "Possible order in the Inbox", meta={"conversation_id": conv["id"]}, level="warn")
     if channel == "dm" and (not conv["username"] or not conv["photo_at"] or now() - conv["photo_at"] > _PHOTO_LASTS):
-        await _learn_name(conv["id"], customer_id)
+        await learn_name(conv["id"], customer_id)
     return conv["id"]
 
 
@@ -167,7 +167,7 @@ def _looks_like_order(text: str, settings: dict) -> bool:
     return any(str(w).strip().lower() in text.lower() for w in words if str(w).strip())
 
 
-async def _learn_name(conversation_id: int, customer_id: str) -> None:
+async def learn_name(conversation_id: int, customer_id: str) -> None:
     if customer_id.startswith(SIMULATED):
         await db.execute("UPDATE conversations SET username=$1 WHERE workspace_id=:ws AND id=$2",
                          customer_id.removeprefix(SIMULATED), conversation_id)
@@ -214,6 +214,42 @@ async def _own_message(account: str, customer_id: str, message: dict, sent_at: d
         await conn.execute("DELETE FROM messages WHERE workspace_id=$2 AND conversation_id=$1 AND status='draft'", conv_id, ws)
         await conn.execute("""UPDATE conversations SET ai_paused=TRUE, ai_due_at=NULL, status='done', reason='', unread=0,
                               last_message_at = GREATEST(last_message_at, $2) WHERE id=$1""", conv_id, sent_at)
+
+
+async def bring_in(account: str, customer_id: str, username: str, items: list[dict]) -> Optional[int]:
+    """Older messages read from Instagram. They never start an AI answer. Returns the conversation id,
+    0 when nothing was new, None when the account is no longer connected."""
+    ws, items = current_workspace(), sorted(items, key=lambda m: m["sent_at"])
+    linked = [await _find_product(m["attachments"], "") if not m["mine"] else None for m in items]
+    async with db.transaction() as conn:
+        if not await instagram_accounts.hold(conn, account):
+            return None
+        conv = await conn.fetchrow("""
+            INSERT INTO conversations (workspace_id, ig_user_id, customer_id, username, status, last_message_at) VALUES ($1,$2,$3,$4,'done',$5)
+            ON CONFLICT (workspace_id, channel, customer_id) DO UPDATE SET username = COALESCE(NULLIF(conversations.username, ''), EXCLUDED.username)
+            RETURNING id, (xmax = 0) AS is_new
+        """, ws, account, customer_id, username, items[-1]["sent_at"])
+        added = 0
+        for m, product_id in zip(items, linked):
+            # A live message can carry another id than the same message read later
+            added += bool(await conn.fetchval("""
+                INSERT INTO messages (workspace_id, conversation_id, direction, author, text, attachments, meta_id, product_id, status, sent_at)
+                SELECT $1, $2, $3, $4, $5, $6, $7, $8, $9, $10 WHERE NOT EXISTS (
+                    SELECT 1 FROM messages WHERE workspace_id=$1 AND conversation_id=$2 AND direction=$3 AND text=$5
+                        AND abs(extract(epoch FROM sent_at - $10)) < 3)
+                ON CONFLICT (workspace_id, meta_id) DO NOTHING RETURNING id
+            """, ws, conv["id"], "out" if m["mine"] else "in", "owner" if m["mine"] else "customer", m["text"][:4000],
+                json.dumps(m["attachments"]), m["meta_id"], product_id, "sent" if m["mine"] else "received", m["sent_at"]))
+        if not added:
+            return 0
+        asked = max((m["sent_at"] for m in items if not m["mine"]), default=None)
+        waits = not items[-1]["mine"] and items[-1]["sent_at"] > now() - WINDOW
+        await conn.execute("""
+            UPDATE conversations SET last_message_at = GREATEST(last_message_at, $2), last_customer_at = GREATEST(last_customer_at, $3),
+                status = CASE WHEN $4 THEN 'needs_you' ELSE status END, reason = CASE WHEN $4 THEN 'no_ai' ELSE reason END,
+                unread = CASE WHEN $4 THEN 1 ELSE unread END WHERE id=$1
+        """, conv["id"], items[-1]["sent_at"], asked, waits and conv["is_new"])
+    return conv["id"]
 
 
 # ── Reading ────────────────────────────────────────────────────────────────────

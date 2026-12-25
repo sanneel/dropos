@@ -21,7 +21,7 @@ _ORIGINAL_TABLES = (
 )
 # Deleting a workspace empties all of these. The guard in database.py covers them too.
 TENANT_TABLES = _ORIGINAL_TABLES + ("workspace_settings", "instagram_accounts", "instagram_pending", "webhook_events",
-                                   "conversations", "messages", "order_cards", "ai_usage", "posts", "orders")
+                                   "conversations", "messages", "order_cards", "ai_usage", "posts", "orders", "instagram_syncs")
 
 _UNIQUE_PER_WORKSPACE = (
     ("products", "source_id"),
@@ -46,6 +46,7 @@ async def run(conn) -> None:
     await _inbox_schema(conn)
     await _cook_schema(conn)
     await _orders_schema(conn)
+    await _sync_schema(conn)
     await _scope_tables(conn)
     await _unique_per_workspace(conn)
     if await _once(conn, "move_single_shop_to_workspace_1"):
@@ -249,6 +250,20 @@ async def _orders_schema(conn) -> None:
         );
         CREATE INDEX IF NOT EXISTS idx_orders_shop ON orders(workspace_id, created_at);
         CREATE INDEX IF NOT EXISTS idx_orders_conversation ON orders(conversation_id);
+    """)
+
+
+async def _sync_schema(conn) -> None:
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS instagram_syncs (
+            workspace_id INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+            ig_user_id   TEXT NOT NULL,
+            status       TEXT NOT NULL DEFAULT 'waiting' CHECK (status IN ('waiting', 'running', 'done')),
+            chats        TEXT NOT NULL DEFAULT 'waiting',
+            posts        TEXT NOT NULL DEFAULT 'waiting',
+            chats_until  TIMESTAMPTZ
+        );
+        CREATE INDEX IF NOT EXISTS idx_posts_media ON posts(workspace_id, media_id) WHERE media_id <> '';
     """)
 
 

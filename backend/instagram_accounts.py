@@ -71,6 +71,21 @@ async def connect(*, ig_user_id: str, username: str, token: str, login_type: str
     return await get()
 
 
+async def queue_sync(ig_user_id: str) -> None:
+    """instagram_sync.py picks this up and reads the chats and posts."""
+    await db.execute("""
+        INSERT INTO instagram_syncs (workspace_id, ig_user_id) VALUES (:ws,$1)
+        ON CONFLICT (workspace_id) DO UPDATE SET ig_user_id=EXCLUDED.ig_user_id, status='waiting', chats='waiting', posts='waiting',
+            chats_until = CASE WHEN instagram_syncs.ig_user_id = EXCLUDED.ig_user_id THEN instagram_syncs.chats_until END
+    """, ig_user_id)
+
+
+async def hold(conn, ig_user_id: str) -> bool:
+    """Inside a transaction: the account is connected and cannot be erased before we are done."""
+    return bool(await conn.fetchval("""SELECT 1 FROM instagram_accounts WHERE workspace_id=$1 AND ig_user_id=$2
+                                       AND status='connected' FOR SHARE""", db.workspace(), ig_user_id))
+
+
 async def store_token(token: str, expires_at: Optional[datetime]) -> None:
     await db.execute("""UPDATE instagram_accounts SET token_encrypted=$1, token_expires_at=$2, token_refreshed_at=$3
                         WHERE workspace_id=:ws""", crypto.encrypt(token), expires_at, datetime.now(timezone.utc))

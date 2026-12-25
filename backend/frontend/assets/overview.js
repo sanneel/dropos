@@ -41,7 +41,7 @@ function ovWaiting(c) {
   return `<button class="wait" onclick="navigate('inbox', '${c.id}')">${face(c)}<span class="msg"><b>${escHtml(c.title)}</b>${escHtml(c.text || (c.kind ? t(`kind.${c.kind}`) : ''))}</span><time>${ago(c.since)}</time><i class="go">${IC.next}</i></button>`;
 }
 function ovPost(p) {
-  return `<button onclick="navigate('posts')">${productPhoto(p.image)}<span><b>${escHtml(p.title)}</b><time>${fmtTime(p.at)}</time></span></button>`;
+  return `<button onclick="navigate('posts')">${productPhoto(p.image)}<span><b>${escHtml(p.title || 'Instagram')}</b><time>${fmtTime(p.at)}</time></span></button>`;
 }
 function savedNumbers(p) {
   const parts = [p.cost && t('saved.cost', { n: money(p.cost) }), p.price && t('saved.price', { n: money(p.price) }), p.profit !== null && t('saved.profit', { n: money(p.profit) })].filter(Boolean);

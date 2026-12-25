@@ -115,7 +115,9 @@ function toast(msg, type = 'success', ms = 3200) {
   el.className = `toast ${type}`;
   el.setAttribute('role', type === 'error' ? 'alert' : 'status');
   el.textContent = msg;
-  $('toast-container').appendChild(el);
+  const box = $('toast-container');
+  box.appendChild(el);
+  try { if (box.matches(':popover-open')) box.hidePopover(); box.showPopover(); } catch(e) {}   // above an open panel
   setTimeout(() => { el.classList.add('out'); setTimeout(() => el.remove(), 250); }, ms);
 }
 function apiErrorMessage(text, status) {
@@ -131,18 +133,18 @@ function apiErrorMessage(text, status) {
 }
 
 // A panel over the page. On a phone it covers the whole screen.
-function openSheet(title, html, onclose) {
+function openSheet(title, html, onclose, { stay = false } = {}) {
   closeSheet();
   const el = document.createElement('dialog');
   el.id = 'sheet';
   el.innerHTML = `<div class="sheet-hd"><h2>${escHtml(title)}</h2><button class="icon-btn" onclick="closeSheet()" aria-label="${t('close')}">${IC.x}</button></div><div class="sheet-body">${html}</div>`;
   el.addEventListener('close', () => { el.remove(); onclose?.(); });
-  el.addEventListener('click', e => { if (e.target === el) closeSheet(); });
+  el.addEventListener('click', e => { if (e.target === el && !stay) closeSheet(); });
   document.body.appendChild(el);
   el.showModal();
   return el;
 }
-function closeSheet() { $('sheet')?.close(); }
+function closeSheet() { const el = $('sheet'); if (el) { el.close(); el.remove(); } }
 
 // ── Requests ────────────────────────────────────────────────────────────────
 const _cache = {};
@@ -208,7 +210,7 @@ const PAGES = [
   { id: 'posts',    icon: 'photo' },
 ];
 const ADVANCED_PAGES = [];   // filled by advanced.js when the shop has it
-const HIDDEN_PAGES = [{ id: 'welcome' }, { id: 'settings', icon: 'settings', tabs: ['shop', 'instagram', 'replies', 'account'] }];
+const HIDDEN_PAGES = [{ id: 'settings', icon: 'settings', tabs: ['shop', 'instagram', 'replies', 'account'] }];
 const PAGE_RENDERERS = {};
 function registerPage(id, fn) { PAGE_RENDERERS[id] = fn; }
 
@@ -235,8 +237,7 @@ function _resolve(page, tab) {
   if (VIEW_ALIASES[page]) { const [p, x] = VIEW_ALIASES[page]; page = p; tab = tab || x; }
   if (!pageDef(page) && SIMPLE_ALIASES[page]) [page, tab] = SIMPLE_ALIASES[page];
   if (page === 'cook' && tab === 'on_sale') [page, tab] = ['products', null];
-  if (typeof page !== 'string' || !page || (page === 'overview' && !currentPage)) page = needsWelcome() ? 'welcome' : 'overview';
-  if (page === 'welcome' && !needsWelcome()) page = 'overview';
+  if (typeof page !== 'string' || !page) page = 'overview';
   const def = pageDef(page) || PAGES[0], ids = tabIds(def);
   if (ids.length && !ids.includes(tab)) tab = ids[0];
   if (!ids.length && !def.free) tab = null;
@@ -388,19 +389,19 @@ async function logout(tellServer = true) {
 // ── Start ───────────────────────────────────────────────────────────────────
 // Two round trips come back with a flag in the address: Meta's approval page
 // (?ig=) and the "Add to nore" browser button (?imported=).
-const IG_RETURN = { connected: 'success', cancelled: 'info', choose: 'info', taken: 'error', no_account: 'error', expired: 'error', failed: 'error' };
+const IG_RETURN = { cancelled: 'info', taken: 'error', no_account: 'error', expired: 'error', failed: 'error' };
 function _handleReturnFlags() {
   const q = new URLSearchParams(location.search);
   const ig = q.get('ig'), imported = q.get('imported');
   if (!ig && !imported) return;
   try { history.replaceState(null, '', location.pathname + location.hash); } catch(e) {}
-  if (ig) { const code = IG_RETURN[ig] ? ig : 'failed'; toast(t(`ig.return.${code}`), IG_RETURN[code], 6000); }
+  if (ig && !['connected', 'choose'].includes(ig)) { const code = IG_RETURN[ig] ? ig : 'failed'; toast(t(`ig.return.${code}`), IG_RETURN[code], 6000); }
   if (imported) toast(t(/^\d+$/.test(imported) ? 'import.done' : 'import.none'), imported === 'none' ? 'error' : 'success', 6000);
 }
 
 async function loadSettings() {
   settingsData = await api('/settings');
-  if (settingsData.advanced_mode && settingsData.show_advanced && !ADVANCED_PAGES.length) await loadScript('assets/advanced.js?v=43').then(() => loadAdvanced());
+  if (settingsData.advanced_mode && settingsData.show_advanced && !ADVANCED_PAGES.length) await loadScript('assets/advanced.js?v=44').then(() => loadAdvanced());
   return settingsData;
 }
 async function bootApp() {
@@ -418,10 +419,11 @@ async function bootApp() {
   useLanguage(settingsData.language);
   await refreshStats();
   loadBestSeller();
-  // Meta sends the owner back to Settings, but the first run is not over yet
-  if (needsWelcome() && /[?&]ig=/.test(location.search)) history.replaceState(null, '', `${location.pathname}${location.search}#welcome`);
+  const back = new URLSearchParams(location.search).get('ig'), first = needsGuide();
+  if (first && back) history.replaceState(null, '', `${location.pathname}${location.search}#overview`);
   currentPage = '';
   navigate(..._fromHash(), { replace: true });
+  if (first || ['connected', 'choose'].includes(back)) openGuide();
   _handleReturnFlags();
   if (!window._statsTimer) window._statsTimer = setInterval(() => { if (currentPage !== 'login' && !document.hidden) refreshStats(); }, 20000);
   return true;

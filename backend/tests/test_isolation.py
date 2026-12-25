@@ -204,7 +204,7 @@ def test_every_table_with_shop_data_is_guarded_and_erased(clean):
     assert {r["table_name"] for r in rows} == set(migrations.TENANT_TABLES)
 
 
-CROSS_SHOP = ("FROM posts WHERE status='posting'", "kind='search' AND status IN ('queued','scraping') AND id<$1", "WHERE kind='search' AND status IN ('scraping', 'ai_review')", "{where}", "WHERE ig_user_id=$1", "WHERE login_type=$1", "UPDATE webhook_events SET attempts", "FROM webhook_events WHERE", "UPDATE conversations SET ai_locked_until = now()", "UPDATE conversations SET status='needs_you', reason='send_failed' WHERE id",
+CROSS_SHOP = ("UPDATE instagram_syncs SET status='waiting' WHERE status='running'", "FROM posts WHERE status='posting'", "kind='search' AND status IN ('queued','scraping') AND id<$1", "WHERE kind='search' AND status IN ('scraping', 'ai_review')", "{where}", "WHERE ig_user_id=$1", "WHERE login_type=$1", "UPDATE webhook_events SET attempts", "FROM webhook_events WHERE", "UPDATE conversations SET ai_locked_until = now()", "UPDATE conversations SET status='needs_you', reason='send_failed' WHERE id",
               "WHERE status='sending' AND sent_at <", "FROM messages m\n            WHERE m.conversation_id = c.id", "WHERE expires_at < now()",
               "FROM conversations WHERE last_message_at <", "UPDATE orders SET name='', phone='', address=''\n                              WHERE status IN", "FROM inbox_messages WHERE NULLIF(received_at")   # built from parts, or meant to find the shop
 

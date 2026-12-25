@@ -1,0 +1,131 @@
+/* The first run, a popup in four steps: connect and sync, products, shop, ready. */
+
+const GUIDE = ['connect', 'products', 'shop', 'ready'];
+let guide = null;
+
+function needsGuide() { return !settingsData.welcome_done && !(settingsData.advanced_mode && settingsData.instagram?.connected); }
+
+function openGuide(step = 'connect') {
+  const mine = { sync: null, found: null };
+  openSheet(t('guide.connect'), '', () => { if (guide === mine) closeGuide(); }, { stay: true }).classList.add('guide');
+  guide = mine;
+  guideStep(step);
+  watchSync(guide);
+}
+async function closeGuide() {
+  guide = null;
+  loadBestSeller(); refreshStats();
+  if (['overview', 'settings', 'products', 'posts'].includes(currentPage)) renderPage();
+  if (settingsData.welcome_done) return;
+  settingsData.welcome_done = true;
+  try { await api('/settings', 'PATCH', { welcome_done: true }, { quiet: true }); } catch(e) { settingsData.welcome_done = false; }
+}
+async function syncAgain(btn) {
+  try { await withBusy(btn, () => api('/instagram/sync', 'POST', {})); openGuide(); } catch(e) {}
+}
+
+function guideStep(step) {
+  if (!guide) return;
+  guide.step = step;
+  const at = GUIDE.indexOf(step);
+  $('sheet').querySelector('h2').textContent = t(`guide.${step}`);
+  $('sheet').querySelector('.sheet-body').innerHTML = `<div class="steps" role="img" aria-label="${at + 1} / ${GUIDE.length}">${GUIDE.map((_, i) => `<i class="${i <= at ? 'on' : ''}"></i>`).join('')}</div><div id="guide"></div>`;
+  ({ connect: guideConnect, products: guideProducts, shop: guideShop, ready: guideReady })[step]();
+}
+function guideNext() { guideStep(GUIDE[GUIDE.indexOf(guide.step) + 1]); }
+function guideFoot(next, back = true) {
+  return `<div class="sheet-actions">${back ? `<button type="button" class="btn" onclick="guideStep(GUIDE[GUIDE.indexOf(guide.step) - 1])">${t('back')}</button>` : ''}${next}</div>`;
+}
+const guideNextButton = (label = t('next')) => `<button type="button" class="btn btn-primary" onclick="guideNext()">${label}</button>`;
+
+// ── Connect and sync ────────────────────────────────────────────────────────
+const syncing = s => s && ['waiting', 'running'].includes(s.status);
+
+async function watchSync(mine) {
+  if (!settingsData.instagram?.connected) return;
+  while (guide === mine) {
+    const before = guide.sync;
+    try { guide.sync = await api('/instagram/sync', 'GET', null, { quiet: true }); } catch(e) {}
+    if (guide !== mine) return;
+    if (guide.step === 'connect') guideConnect();
+    if (guide.step === 'products' && before?.posts !== guide.sync?.posts) guideProducts();
+    if (guide.sync && !syncing(guide.sync)) return;
+    await new Promise(ok => setTimeout(ok, 1200));
+  }
+}
+function guideConnect() {
+  const s = settingsData.instagram, sync = guide.sync, on = s.connected;
+  const row = (icon, name, n, part) => {
+    const busy = on && (!sync || sync[part] === 'waiting'), bad = on && sync && !['waiting', 'done', 'none'].includes(sync[part]);
+    return `<li>${IC[icon]}<span>${t(name)}</span>${on && sync ? `<b>${n}</b>` : ''}${busy ? '<i class="spin"></i>' : bad ? `<i class="err-txt">${IC.warn}</i>` : on ? `<i class="good">${IC.check}</i>` : ''}</li>`;
+  };
+  const failed = sync && ['chats', 'posts'].find(p => !['waiting', 'done', 'none'].includes(sync[p]));
+  const c = sync?.counts || {};
+  $('guide').innerHTML = `${igConnectBox(s, true)}
+    <ul class="incoming" aria-live="polite">${row('chat', 'guide.chats', c.chats, 'chats')}${row('st_reply', 'guide.messages', c.messages, 'chats')}${row('photo', 'nav.posts', c.posts, 'posts')}</ul>
+    ${failed && !syncing(sync) ? `<div class="note warn"><div>${t(sync[failed] === 'refused' ? `guide.refused.${failed}` : 'guide.failed')}</div><button class="btn" onclick="guideRetry(this)">${t('retry')}</button></div>` : ''}
+    ${guideFoot(on ? guideNextButton() : `<button type="button" class="btn btn-ghost" onclick="guideNext()">${t('guide.later')}</button>`, false)}`;
+}
+async function guideRetry(btn) {
+  try { guide.sync = await withBusy(btn, () => api('/instagram/sync', 'POST', {})); guideConnect(); watchSync(guide); } catch(e) {}
+}
+
+// ── Products ────────────────────────────────────────────────────────────────
+async function guideProducts() {
+  const mine = guide, wait = settingsData.instagram?.connected && (!mine.sync || mine.sync.posts === 'waiting');
+  $('guide').innerHTML = loadingState(wait ? t('guide.reading_posts') : t('loading')) + (wait ? guideFoot(guideNextButton()) : '');
+  if (wait) return;
+  try { mine.found = (await api('/instagram/found-products')).items; } catch(e) { mine.found = []; }
+  if (guide !== mine || guide.step !== 'products') return;
+  if (!mine.found.length) {
+    $('guide').innerHTML = `<div class="tiles">${[['plus', t('cook.own'), 'guideOwn()'], ['search', t('nav.cook'), "navigate('cook')"]].map(([icon, name, go]) => `<button onclick="${go}">${IC[icon]}<b>${name}</b></button>`).join('')}</div>${guideFoot(guideNextButton())}`;
+    return;
+  }
+  $('guide').innerHTML = `<form onsubmit="guideSaveProducts(event)" oninput="guideCount()"><div class="found">${mine.found.map((p, i) => `<div>${productPhoto(p.image)}
+      <input type="text" id="g-name-${i}" maxlength="200" value="${escHtml(p.name)}" aria-label="${t('cook.name')}" placeholder="${t('cook.name')}"/>
+      <span class="gel"><input type="number" id="g-price-${i}" min="0.01" max="99999" step="0.01" inputmode="decimal" value="${p.price ?? ''}" aria-label="${t('cook.price')}" placeholder="${t('guide.price')}"/>₾</span></div>`).join('')}</div>
+    ${guideFoot('<button class="btn btn-primary" id="g-save"></button>')}</form>`;
+  guideCount();
+}
+function _guideChosen() {
+  return guide.found.map((p, i) => ({ id: p.id, name: $(`g-name-${i}`).value.trim(), price: Number($(`g-price-${i}`).value) })).filter(p => p.price > 0);
+}
+function guideCount() {
+  const n = _guideChosen().length;
+  $('g-save').textContent = n ? counted(t('guide.add', { n }), n) : t('next');
+}
+async function guideSaveProducts(ev) {
+  ev.preventDefault();
+  const items = _guideChosen(), nameless = items.find(p => !p.name);
+  if (nameless) { $(`g-name-${guide.found.findIndex(p => p.id === nameless.id)}`).focus(); toast(t('server.31'), 'error'); return; }
+  try { if (items.length) await withBusy($('g-save'), () => api('/instagram/found-products', 'POST', { items })); guideNext(); } catch(e) {}
+}
+function guideOwn() { navigate('products'); editProduct(null, renderPage); }
+
+// ── Shop ────────────────────────────────────────────────────────────────────
+function guideShop() {
+  const s = settingsData;
+  $('guide').innerHTML = `<form onsubmit="guideSaveShop(event)">${fieldRow(t('owner_name'), `<input type="text" id="g-owner_name" maxlength="60" autocomplete="given-name" value="${escHtml(s.owner_name)}"/>`)}
+    ${SHOP_FIELDS.map(k => fieldRow(t(k), `<input type="text" id="g-${k}" maxlength="${k === 'shop_tone' ? 300 : 1000}" value="${escHtml(s[k])}" placeholder="${t(`${k}.example`)}"/>`)).join('')}
+    ${guideFoot(`<button class="btn btn-primary">${t('next')}</button>`)}</form>`;
+}
+async function guideSaveShop(ev) {
+  ev.preventDefault();
+  const body = Object.fromEntries(['owner_name', ...SHOP_FIELDS].map(k => [k, $(`g-${k}`).value.trim()]).filter(([k, v]) => v !== (settingsData[k] || '')));
+  try {
+    if (Object.keys(body).length) { await withBusy(ev.submitter, () => api('/settings', 'PATCH', body)); Object.assign(settingsData, body); renderSidebar(); }
+    guideNext();
+  } catch(e) {}
+}
+
+// ── Ready ───────────────────────────────────────────────────────────────────
+async function guideReady() {
+  const mine = guide;
+  try { mine.sync = await api('/instagram/sync', 'GET', null, { quiet: true }); } catch(e) {}
+  if (guide !== mine || guide.step !== 'ready') return;
+  const c = mine.sync?.counts || {}, n = (key, n) => n ? counted(t(key, { n }), n) : '';
+  const facts = { overview: t('guide.see.overview'), inbox: n('guide.n.chats', c.chats) || t('guide.see.inbox'), orders: t('guide.see.orders'),
+    products: n('guide.n.products', c.products) || t('guide.see.products'), cook: t('guide.see.cook'), posts: n('guide.n.posts', c.posts) || t('guide.see.posts') };
+  $('guide').innerHTML = `<div class="tiles">${PAGES.map(p => `<button onclick="navigate('${p.id}')">${IC[p.icon]}<b>${escHtml(pageLabel(p))}</b><span>${facts[p.id]}</span></button>`).join('')}</div>
+    ${guideFoot(`<button type="button" class="btn btn-primary" onclick="navigate('overview')">${t('guide.open')}</button>`)}`;
+}

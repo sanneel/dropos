@@ -47,6 +47,7 @@ async def finish(grant: dict, account: dict) -> None:
         log.warning("Webhook subscription failed: %s (code %s)", exc.kind, exc.code)
         await activity.record("config", "Instagram is connected, but messages could not be switched on. "
                               "Disconnect and connect again.", level="error")
+    await instagram_accounts.queue_sync(account["id"])
 
 
 async def hold_for_choice(grant: dict, accounts: list[dict]) -> None:

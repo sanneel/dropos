@@ -10,13 +10,14 @@ from typing import Optional
 import jwt
 from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 import activity
 import conversations
 import instagram_accounts
 import instagram_connect
 import instagram_replies
+import instagram_sync
 import privacy
 import webhook_queue
 from config import platform
@@ -121,6 +122,47 @@ async def oauth_choose(body: Choice):
 async def oauth_disconnect():
     await instagram_connect.disconnect()
     return {"ok": True}
+
+
+@router.get("/sync")
+async def sync_state():
+    return await instagram_sync.state()
+
+
+@router.post("/sync")
+@limiter.limit("6/minute")
+async def sync_again(request: Request):
+    account = await instagram_accounts.get()
+    if not instagram_accounts.usable(account):
+        raise HTTPException(409, "Instagram is no longer connected. Connect it again in Settings.")
+    if (await instagram_sync.state())["status"] in ("none", "done"):
+        await instagram_accounts.queue_sync(account["ig_user_id"])
+    return await instagram_sync.state()
+
+
+@router.get("/found-products")
+async def found_products():
+    """Posts that came from Instagram and are not products yet, with the price when the text names one."""
+    return {"items": await instagram_sync.without_product()}
+
+
+class FoundProduct(BaseModel):
+    id: int
+    name: str = Field(min_length=1, max_length=200)
+    price: float = Field(gt=0, lt=100_000)
+
+
+class FoundProducts(BaseModel):
+    items: list[FoundProduct] = Field(max_length=100)
+
+
+@router.post("/found-products")
+async def add_found_products(body: FoundProducts):
+    added = 0
+    for item in body.items:
+        if item.name.strip():
+            added += await instagram_sync.make_product(item.id, item.name.strip(), item.price)
+    return {"added": added}
 
 
 async def _signed_workspace(signed_request: str) -> Optional[int]:

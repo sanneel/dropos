@@ -50,12 +50,12 @@ function repliesForm(s) {
 }
 
 // ── Instagram ───────────────────────────────────────────────────────────────
-function igConnectBox(o) {
+function igConnectBox(o, inGuide = false) {
   if ((o.choose || []).length) return `<p style="margin-bottom:10px"><b>${t('ig.choose')}</b></p>
     ${o.choose.map(a => `<button class="btn btn-wide" style="margin-bottom:8px" data-id="${escHtml(a.id)}" onclick="igChoose(this)">@${escHtml(a.username)}</button>`).join('')}`;
   if (o.connected) return `
     ${o.missing_permissions.length ? `<div class="note warn"><div>${t('ig.missing')}</div><button class="btn" onclick="igConnect(this)">${t('ig.reconnect')}</button></div>` : ''}
-    <div class="setting"><div><b>@${escHtml(o.username)}</b> · ${t('ig.connected')}</div><button class="btn" onclick="igDisconnect()">${t('ig.disconnect')}</button></div>`;
+    <div class="setting"><div><b>@${escHtml(o.username)}</b> · ${t('ig.connected')}</div>${inGuide ? '' : `<div class="row"><button class="btn" onclick="syncAgain(this)">${t('ig.sync')}</button><button class="btn" onclick="igDisconnect()">${t('ig.disconnect')}</button></div>`}</div>`;
   if (!o.ready) return `<div class="note warn"><div>${t('ig.not_ready')}</div></div>`;
   return `${o.needs_reconnect ? `<div class="note warn"><div>${t('ig.lost')}</div></div>` : ''}
     <button class="btn btn-primary btn-wide" onclick="igConnect(this)">${t('ig.connect')}</button>`;
@@ -68,7 +68,7 @@ async function igConnect(btn) {
 }
 async function _igChanged(message) { toast(message); await loadSettings(); refreshStats(); renderPage(); }
 async function igChoose(btn) {
-  try { await withBusy(btn, () => api('/instagram/oauth/choose', 'POST', { id: btn.dataset.id })); await _igChanged(t('ig.return.connected')); } catch(e) {}
+  try { await withBusy(btn, () => api('/instagram/oauth/choose', 'POST', { id: btn.dataset.id })); await loadSettings(); refreshStats(); renderPage(); openGuide(); } catch(e) {}
 }
 async function igDisconnect() {
   if (!confirm(t('ig.disconnect.sure'))) return;

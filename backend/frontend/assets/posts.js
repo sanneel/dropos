@@ -26,7 +26,7 @@ function _post(p) {
     failed: `<button class="btn" onclick="postNow(this, ${p.id})">${t('retry')}</button><button class="btn btn-ghost" onclick="cancelPost(this, ${p.id})">${t('cook.remove')}</button>`,
   }[p.status];
   return `<div class="post">${productPhoto(p.image)}
-    <div><b>${escHtml(p.title)}</b><span>${line}</span></div><div class="acts">${actions}</div></div>`;
+    <div><b>${escHtml(p.title || 'Instagram')}</b><span>${line}</span></div><div class="acts">${actions}</div></div>`;
 }
 async function postNow(btn, id) {
   try { await withBusy(btn, () => api(`/posts/${id}/now`, 'POST', {})); toast(t('posts.posting')); await loadPosts(); watchPost(id); } catch(e) {}

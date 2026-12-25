@@ -73,8 +73,8 @@ Text for **Provide verification details**:
 
 > Nore is a web app for shops that sell on Instagram. The interface is in English.
 > 1. Open https://nore.ge and press Sign in. Use the email and password given below.
-> 2. On the first page press Connect Instagram. On Meta's page log in with a professional Instagram account, choose the business portfolio and the account, and approve the permissions. You return to Nore, which shows the account's name and "connected". Later this button is under the profile, Settings, Instagram.
-> 3. Press Skip and open the Inbox. From a different Instagram account send a direct message to the connected account, for example "How much is the moon lamp?". It appears in the Inbox within a few seconds.
+> 2. A popup opens. Press Connect Instagram. On Meta's page log in with a professional Instagram account, choose the business portfolio and the account, and approve the permissions. You return to Nore, which shows the account's name and "connected" and brings in the recent chats and posts. Later this button is under the profile, Settings, Instagram.
+> 3. Close the popup and open the Inbox. From a different Instagram account send a direct message to the connected account, for example "How much is the moon lamp?". It appears in the Inbox within a few seconds.
 > 4. Open the conversation. After about ten seconds a suggested reply appears. Press Send, or write your own reply. It arrives in Instagram.
 > 5. Open Products. On a product press Post, then Post now. Open Posts and press Instagram to see the published post.
 > 6. Press the profile at the bottom left and open Settings. Settings, Instagram, Disconnect ends the connection. Settings, Account, Delete account deletes everything.
@@ -85,20 +85,21 @@ Meta wants at least one successful API call for each permission before you send 
 
 ### instagram_basic
 
-**What we use it for.** After the owner approves, we read the id and username of the Instagram accounts they shared.
+**What we use it for.** After the owner approves, we read the id and username of the Instagram accounts they shared. From the account they connect we read up to 60 recent posts: photo, caption, link and date.
 
-**Why the product needs it.** The owner has to see which account is connected and choose one if there are several. The id tells us which shop a message belongs to and which account to post from.
+**Why the product needs it.** The owner has to see which account is connected and choose one if there are several. The id tells us which shop a message belongs to and which account to post from. The posts already show what the shop sells, so the owner turns them into products by confirming the name and price, and does not type everything again.
 
-**Click path.** Sign in > Connect Instagram > approve > the page shows `@username · connected`.
+**Click path.** Sign in > Connect Instagram > approve > the popup shows `@username · connected` and the number of posts > Next > confirm the prices > Add products.
 
 **Screencast**
 1. Start on https://nore.ge, signed out. Press Sign in and log in.
 2. Press Connect Instagram. Show the whole of Meta's page: login, business portfolio, account, permissions. Approve.
 3. Back in Nore, point at the username. Caption: "Nore reads the username to show which account is connected."
+4. Press Next. Show the posts with their photos, set a price and press Add products. Caption: "The shop's own posts become its product list."
 
 ### instagram_manage_messages
 
-**What we use it for.** We receive the direct messages customers send to the shop's account and send the shop's replies. A reply is written by the owner, or suggested by AI from the shop's own products and prices and sent by the owner with one press. The owner can also turn on automatic sending. By default the first automatic reply says that it is automated. We read the customer's name, username and profile photo to show the owner who is writing. We reply only within 24 hours of the customer's last message and never write first.
+**What we use it for.** We receive the direct messages customers send to the shop's account and send the shop's replies. A reply is written by the owner, or suggested by AI from the shop's own products and prices and sent by the owner with one press. The owner can also turn on automatic sending. By default the first automatic reply says that it is automated. When the shop connects, we read its recent chats once, up to 20 messages each, so the owner sees the whole conversation. We read the customer's name, username and profile photo to show the owner who is writing. We reply only within 24 hours of the customer's last message and never write first.
 
 **Why the product needs it.** Answering customers is the main purpose of the product. Without this permission there are no messages to show and nothing can be sent.
 

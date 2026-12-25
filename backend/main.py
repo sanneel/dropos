@@ -63,6 +63,7 @@ import keyword_lab
 import instagram
 import publishing
 import instagram_connect
+import instagram_sync
 import instagram_private
 import link_import
 import log_setup
@@ -180,6 +181,7 @@ async def _start_background() -> None:
     _start(run_worker_loop())
     _start(process_queued_items())
     _start(instagram_connect.check_loop())
+    _start(instagram_sync.run_loop())
     _start(reply_ai.run_loop())
     _start(cook.run_loop())
     _start(publishing.run_loop())
