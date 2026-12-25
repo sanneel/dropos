@@ -4,9 +4,11 @@ posts.kind: ''        not sorted yet
             product   became a product, or was linked to one
             no_price  for sale, but the owner has to give the price
             other     not a product
+            old       older than a year, its price may be wrong by now
             edited    the text changed on Instagram, look again"""
 
 import asyncio
+import json
 import logging
 import re
 from typing import Optional
@@ -60,6 +62,8 @@ def name_in(caption: str) -> str:
 # ── Sorting ────────────────────────────────────────────────────────────────────
 
 async def sort_new() -> None:
+    await db.execute("""UPDATE posts SET kind='old' WHERE workspace_id=:ws AND status='posted' AND media_id <> '' AND kind='' AND product_id IS NULL
+                        AND posted_at < now() - interval '1 year'""")
     rows = await db.fetch("""SELECT * FROM posts WHERE workspace_id=:ws AND status='posted' AND media_id <> ''
                              AND (kind='edited' OR kind='' AND product_id IS NULL) ORDER BY posted_at, id""")
     posts = [{**dict(r), "image": db.first_image(r["images"])} for r in rows]
@@ -133,9 +137,8 @@ async def make_product(post_id: int, name: str, price: float, *, in_stock: bool 
     # The same thing is often posted more than once
     same = automatic and await db.fetchval("""SELECT id FROM products WHERE workspace_id=:ws AND stage='LIVE' AND lower(product_name)=lower($1)
                                               AND sell_price_eur=$2 ORDER BY id LIMIT 1""", name, price)
-    image = db.first_image(post["images"])
     about = re.sub(r"\s*#\S+", "", post["caption"]).strip()[:2000]
-    product_id = same or await cook.add_own(name, price, about, in_stock, [image] if image else [])
+    product_id = same or await cook.add_own(name, price, about, in_stock, json.loads(post["images"] or "[]"))
     if not await db.fetchval("""UPDATE posts SET product_id=$2, title=$3, kind='product', found_price=$4
                                 WHERE workspace_id=:ws AND id=$1 AND product_id IS NULL RETURNING id""", post_id, product_id, name, price if automatic else None):
         if not same:

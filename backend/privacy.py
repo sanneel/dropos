@@ -14,7 +14,7 @@ from database import db
 log = logging.getLogger(__name__)
 
 # Children before parents.
-_INSTAGRAM_DATA = ("posts", "order_cards", "messages", "conversations", "webhook_events", "inbox_messages", "comment_reply_log", "instagram_pending", "instagram_syncs", "instagram_accounts")
+_INSTAGRAM_DATA = ("shop_facts", "posts", "order_cards", "messages", "conversations", "webhook_events", "inbox_messages", "comment_reply_log", "instagram_pending", "instagram_syncs", "instagram_accounts")
 
 
 def retention_days() -> int:

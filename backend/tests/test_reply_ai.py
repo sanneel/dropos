@@ -78,6 +78,18 @@ def test_auto_mode_answers_from_the_shops_data(shop, meta, model, lamp):
     assert "49 ₾" in system and "Tbilisi 5" in system and "ra ghirs mtvaris sanati?" in prompt
 
 
+def test_a_learned_fact_is_used_and_one_that_waits_is_not(shop, meta, model, lamp):
+    for status, fact in (("on", "Gift wrap costs 3 ₾"), ("ask", "Engraving costs 8 ₾")):
+        shop.run(db.execute, "INSERT INTO shop_facts (workspace_id, topic, fact, said_at, status) VALUES (:ws,'orders',$1,now(),$2)", fact, status)
+    model.says("Gift wrap costs 3 ₾.")
+    write(shop, "do you gift wrap?")
+    assert think(shop) == ["sent"]
+    assert "Gift wrap costs 3" in model.prompts[0][0] and "Engraving" not in model.prompts[0][0]
+    model.says("Engraving costs 8 ₾.")
+    write(shop, "and engraving?")
+    assert think(shop) == ["not_in_data"]
+
+
 def test_suggest_mode_waits_for_one_tap(shop, meta, model, lamp):
     shop.patch("/api/settings", json={"ai_reply_mode": "suggest"})
     model.says("დიახ, 49 ₾.", product_ids=[lamp])

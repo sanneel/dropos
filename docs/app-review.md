@@ -85,9 +85,9 @@ Meta wants at least one successful API call for each permission before you send 
 
 ### instagram_basic
 
-**What we use it for.** After the owner approves, we read the id and username of the Instagram accounts they shared. From the account they connect we read up to 60 recent posts: photo, caption, link and date.
+**What we use it for.** After the owner approves, we read the id and username of the Instagram accounts they shared. From the account they connect we read the name, bio and website, and up to 200 recent posts: photos, caption, link and date.
 
-**Why the product needs it.** The owner has to see which account is connected and choose one if there are several. The id tells us which shop a message belongs to and which account to post from. The posts already show what the shop sells, so Nore makes the product list from them, with the name and the price in the caption, and the owner does not type everything again. New and edited posts are read every 30 minutes, so the list stays right.
+**Why the product needs it.** The owner has to see which account is connected and choose one if there are several. The id tells us which shop a message belongs to and which account to post from. The posts already show what the shop sells, so Nore makes the product list from them, with the name and the price in the caption, and the owner does not type everything again. New and edited posts are read every 30 minutes, so the list stays right. From the bio and captions Nore also takes facts such as the delivery price, so replies to customers are correct.
 
 **Click path.** Sign in > Connect Instagram > approve > the popup shows `@username · connected` and the number of posts > Next > the products found in the posts.
 
@@ -99,7 +99,7 @@ Meta wants at least one successful API call for each permission before you send 
 
 ### instagram_manage_messages
 
-**What we use it for.** We receive the direct messages customers send to the shop's account and send the shop's replies. A reply is written by the owner, or suggested by AI from the shop's own products and prices and sent by the owner with one press. The owner can also turn on automatic sending. By default the first automatic reply says that it is automated. When the shop connects, we read its recent chats once, up to 20 messages each, so the owner sees the whole conversation. We read the customer's name, username and profile photo to show the owner who is writing. We reply only within 24 hours of the customer's last message and never write first.
+**What we use it for.** We receive the direct messages customers send to the shop's account and send the shop's replies. A reply is written by the owner, or suggested by AI from the shop's own products and prices and sent by the owner with one press. The owner can also turn on automatic sending. By default the first automatic reply says that it is automated. When the shop connects, we read its recent chats once, up to 20 messages each, so the owner sees the whole conversation. From the shop's own answers Nore learns facts about the shop, such as working hours. A fact from chats is used after the owner confirms it or after two customers got the same answer. Phone and account numbers are removed before the AI reads them, and nothing about customers is kept as a fact. We read the customer's name, username and profile photo to show the owner who is writing. We reply only within 24 hours of the customer's last message and never write first.
 
 **Why the product needs it.** Answering customers is the main purpose of the product. Without this permission there are no messages to show and nothing can be sent.
 

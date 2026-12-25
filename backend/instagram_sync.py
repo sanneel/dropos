@@ -1,4 +1,5 @@
-"""Brings in what is on Instagram: recent chats and posts when a shop connects, new and edited posts every half hour.
+"""Brings in what is on Instagram: the profile, chats and posts when a shop connects,
+new and edited posts every half hour.
 
 Meta gives the 20 newest messages of a chat and leaves out message requests that
 were quiet for 30 days. A second run reads only what came after the first, so a
@@ -18,6 +19,8 @@ import cook
 import instagram_accounts
 import post_products
 import privacy
+import shop_facts
+import shop_settings
 from database import db
 from meta_api import MetaError, call, graph_version
 from services import public_images
@@ -25,13 +28,13 @@ from tenancy import use_workspace
 
 log = logging.getLogger(__name__)
 
-CHATS, MESSAGES, POSTS = 60, 20, 60
+CHATS, MESSAGES, POSTS, PHOTOS = 100, 20, 200, 5
 _AT_ONCE = 4
 POSTS_EVERY = timedelta(minutes=30)
 _LIVE = timedelta(minutes=1)      # newer messages come through the webhook, where the AI answers them
 _DETAILS = "id,created_time,from,to,message"
 _MORE = "attachments,shares{id,url,link,type,name},story,is_unsupported"
-_POST = "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp"
+_POST = "id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,children{media_type,media_url}"
 _running: set = set()
 
 
@@ -40,14 +43,15 @@ class Gone(Exception):
 
 
 async def state() -> dict:
-    row = await db.fetchrow("SELECT status, chats, posts FROM instagram_syncs WHERE workspace_id=:ws")
+    row = await db.fetchrow("SELECT status, chats, posts, facts FROM instagram_syncs WHERE workspace_id=:ws")
     counts = await db.fetchrow("""SELECT
         (SELECT COUNT(*) FROM conversations WHERE workspace_id=:ws) AS chats,
         (SELECT COUNT(*) FROM messages WHERE workspace_id=:ws AND status <> 'draft') AS messages,
         (SELECT COUNT(*) FROM posts WHERE workspace_id=:ws AND status='posted') AS posts,
-        (SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND stage='LIVE') AS products""")
+        (SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND stage='LIVE') AS products,
+        (SELECT COUNT(*) FROM shop_facts WHERE workspace_id=:ws AND status='on' AND topic <> 'tone') AS facts""")
     return {"status": row["status"] if row else "none", "chats": row["chats"] if row else "none",
-            "posts": row["posts"] if row else "none", "counts": dict(counts)}
+            "posts": row["posts"] if row else "none", "facts": row["facts"] if row else "none", "counts": dict(counts)}
 
 
 # ── Running ────────────────────────────────────────────────────────────────────
@@ -62,6 +66,7 @@ async def _run(workspace_id: int) -> None:
         account = await instagram_accounts.get()
         chats = await db.fetchval("SELECT chats FROM instagram_syncs WHERE workspace_id=:ws")
         await asyncio.gather(_part("posts", _posts, account), *([_part("chats", _chats, account)] if chats == "waiting" else []))
+        await _part("facts", _facts, account)
         await db.execute("UPDATE instagram_syncs SET status='done', posts_at=now() WHERE workspace_id=:ws AND status='running'")
 
 
@@ -70,7 +75,7 @@ async def _part(name: str, work, account: Optional[dict]) -> None:
     try:
         if not instagram_accounts.usable(account):
             raise Gone()
-        await work(account)
+        outcome = await work(account) or "done"
     except Gone:
         outcome = "reconnect"
     except MetaError as exc:
@@ -80,7 +85,8 @@ async def _part(name: str, work, account: Optional[dict]) -> None:
         outcome = "refused"
         log.error("Reading the %s of workspace %s failed: %s", name, db.workspace(), type(exc).__name__)
     await db.execute({"posts": "UPDATE instagram_syncs SET posts=$1 WHERE workspace_id=:ws AND status='running'",
-                      "chats": "UPDATE instagram_syncs SET chats=$1 WHERE workspace_id=:ws AND status='running'"}[name], outcome)
+                      "chats": "UPDATE instagram_syncs SET chats=$1 WHERE workspace_id=:ws AND status='running'",
+                      "facts": "UPDATE instagram_syncs SET facts=$1 WHERE workspace_id=:ws AND status='running'"}[name], outcome)
 
 
 async def run_due() -> None:
@@ -247,22 +253,25 @@ async def _posts(account: dict) -> None:
     for row in rows:
         old, caption = known.get(str(row["id"])), str(row.get("caption") or "")
         if old and (old["kind"] or not old["product_id"]) and caption.split() != old["caption"].split():
-            await db.execute("UPDATE posts SET caption=$2, kind='edited' WHERE workspace_id=:ws AND id=$1", old["id"], caption)
+            await db.execute("UPDATE posts SET caption=$2, kind='edited', learned=FALSE WHERE workspace_id=:ws AND id=$1", old["id"], caption)
     # A post that Nore is publishing at this moment has no media id here yet
     settled = datetime.now(timezone.utc) - timedelta(minutes=2)
 
     async def one(row):
-        image = await _photo(row.get("media_url") if row.get("media_type") != "VIDEO" else "") or await _photo(row.get("thumbnail_url"))
+        album = [c.get("media_url") for c in (row.get("children") or {}).get("data") or [] if c.get("media_type") == "IMAGE"][:PHOTOS]
+        images = [i for i in [await _photo(url) for url in album or [row.get("media_url") if row.get("media_type") != "VIDEO" else ""]] if i]
+        images = images or [i for i in [await _photo(row.get("thumbnail_url"))] if i]
         caption = str(row.get("caption") or "")
         async with db.transaction() as conn:
             if not await instagram_accounts.hold(conn, account["ig_user_id"]):
-                cook.drop_photo(image)
+                for image in images:
+                    cook.drop_photo(image)
                 raise Gone()
             await conn.execute("""
                 INSERT INTO posts (workspace_id, product_id, title, caption, images, status, scheduled_at, posted_at, url, media_id)
                 VALUES ($1, (SELECT id FROM products WHERE workspace_id=$1 AND instagram_media_id=$2 LIMIT 1),
                         $3, $4, $5, 'posted', $6, $6, $7, $2)
-            """, db.workspace(), str(row["id"]), post_products.name_in(caption), caption, json.dumps([image] if image else []), _time(row.get("timestamp")),
+            """, db.workspace(), str(row["id"]), post_products.name_in(caption), caption, json.dumps(images), _time(row.get("timestamp")),
                 str(row.get("permalink") or ""))
     await _each([r for r in rows if str(r["id"]) not in known and _time(r.get("timestamp")) < settled], one)
     await post_products.sort_new()
@@ -278,3 +287,16 @@ async def _photo(url) -> str:
     except Exception as exc:
         log.info("A post's photo did not load: %s", type(exc).__name__)
         return ""
+
+
+# ── The profile, and what can be learned from everything ───────────────────────
+
+async def _facts(account: dict) -> str:
+    try:
+        row = await _get(account, account["ig_user_id"], fields="name,biography,website")
+    except MetaError as exc:
+        if exc.kind == "auth":
+            raise
+        row = {}
+    profile = "\n".join(str(row[k]) for k in ("name", "biography", "website") if row.get(k))
+    return await shop_facts.learn(account["ig_user_id"], profile, await shop_settings.load())

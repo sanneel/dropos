@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 
 DEMO = Path(__file__).resolve().parent.parent
-PATHS = ["/api/auth/status", "/api/auth/me", "/api/settings", "/api/inbox/counts", "/api/posts", "/api/overview", "/api/best-seller",
+PATHS = ["/api/auth/status", "/api/auth/me", "/api/settings", "/api/inbox/counts", "/api/posts", "/api/overview", "/api/best-seller", "/api/facts",
          *(f"/api/orders?show={show}" for show in ("open", "shipped", "all")),
          *(f"/api/inbox/conversations?show={show}" for show in ("needs_you", "orders", "all")),
          *(f"/api/cook?tab={tab}" for tab in ("find", "saved", "on_sale"))]

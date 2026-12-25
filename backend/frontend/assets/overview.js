@@ -15,6 +15,7 @@ async function renderOverview() {
   orders.items = d.orders;
   $('content').innerHTML = `
     ${settingsData.instagram?.connected ? '' : `<div class="note"><div>${t('inbox.not_connected')}</div><button class="btn btn-primary" onclick="navigate('settings','instagram')">${t('ig.connect')}</button></div>`}
+    ${d.facts_to_check ? `<div class="note"><div>${t('facts.waiting', { n: d.facts_to_check })}</div><button class="btn" onclick="openGuide('shop', true)">${t('facts.check')}</button></div>` : ''}
     <div class="stats"><span class="when">${IC.clock}${t('stat.day')}</span>${[[money(d.last_day.sales), 'sales', 'orders'], [d.last_day.orders, 'orders', 'orders'], [d.last_day.to_pack, 'to_pack', 'orders'], [d.last_day.answered, 'answered', 'inbox']]
       .map(([n, key, page]) => `<button onclick="navigate('${page}')"><b>${n}</b> <span>${counted(t(`stat.${key}`), n)}</span></button>`).join('')}</div>
     <div class="ov">

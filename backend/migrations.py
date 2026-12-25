@@ -21,7 +21,7 @@ _ORIGINAL_TABLES = (
 )
 # Deleting a workspace empties all of these. The guard in database.py covers them too.
 TENANT_TABLES = _ORIGINAL_TABLES + ("workspace_settings", "instagram_accounts", "instagram_pending", "webhook_events",
-                                   "conversations", "messages", "order_cards", "ai_usage", "posts", "orders", "instagram_syncs")
+                                   "conversations", "messages", "order_cards", "ai_usage", "posts", "orders", "instagram_syncs", "shop_facts")
 
 _UNIQUE_PER_WORKSPACE = (
     ("products", "source_id"),
@@ -266,6 +266,23 @@ async def _sync_schema(conn) -> None:
         ALTER TABLE instagram_syncs ADD COLUMN IF NOT EXISTS posts_at TIMESTAMPTZ;
         ALTER TABLE posts ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT '';
         ALTER TABLE posts ADD COLUMN IF NOT EXISTS found_price DOUBLE PRECISION;
+        ALTER TABLE posts ADD COLUMN IF NOT EXISTS learned BOOLEAN NOT NULL DEFAULT FALSE;
+        ALTER TABLE instagram_syncs ADD COLUMN IF NOT EXISTS facts TEXT NOT NULL DEFAULT 'done';
+        ALTER TABLE instagram_syncs ADD COLUMN IF NOT EXISTS learned_message BIGINT NOT NULL DEFAULT 0;
+        ALTER TABLE instagram_syncs ADD COLUMN IF NOT EXISTS profile TEXT NOT NULL DEFAULT '';
+        CREATE TABLE IF NOT EXISTS shop_facts (
+            id           SERIAL PRIMARY KEY,
+            workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            topic        TEXT NOT NULL,
+            fact         TEXT NOT NULL,
+            product_id   INTEGER REFERENCES products(id) ON DELETE CASCADE,
+            said_at      TIMESTAMPTZ NOT NULL,
+            chats        INTEGER[] NOT NULL DEFAULT '{}',
+            status       TEXT NOT NULL CHECK (status IN ('on', 'ask', 'off')),
+            by_owner     BOOLEAN NOT NULL DEFAULT FALSE,
+            replaces     INTEGER REFERENCES shop_facts(id) ON DELETE SET NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_shop_facts ON shop_facts(workspace_id, topic);
         CREATE INDEX IF NOT EXISTS idx_posts_media ON posts(workspace_id, media_id) WHERE media_id <> '';
     """)
 

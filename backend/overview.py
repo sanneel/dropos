@@ -6,6 +6,7 @@ from zoneinfo import ZoneInfo
 import cook
 import conversations
 import orders
+import shop_facts
 import shop_settings
 from database import db
 
@@ -18,7 +19,8 @@ def _zone(settings: dict) -> ZoneInfo:
 
 
 async def load() -> dict:
-    zone = _zone(await shop_settings.load())
+    settings = await shop_settings.load()
+    zone = _zone(settings)
     today = datetime.now(zone).replace(hour=0, minute=0, second=0, microsecond=0)
     return {
         "last_day": await _last_day(),
@@ -29,6 +31,7 @@ async def load() -> dict:
         "today": await _today(today),
         "to_confirm": await _to_confirm(),
         "saved": next(iter(await cook.listing(cook.SAVED, limit=1)), None),
+        "facts_to_check": len((await shop_facts.view(settings))["ask"]),
     }
 
 

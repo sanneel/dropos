@@ -69,6 +69,7 @@ import link_import
 import log_setup
 import fx
 import sheets
+import shop_facts
 import shop_settings
 import ai_assistant
 import decision_memory
@@ -79,6 +80,7 @@ import webhook_queue
 import workspaces
 from routes import auth as auth_routes
 from routes import cook as cook_routes
+from routes import facts as facts_routes
 from routes import inbox as inbox_routes
 from routes import instagram as instagram_routes
 from routes import instagram_legacy
@@ -303,6 +305,7 @@ app.include_router(instagram_routes.router)
 app.include_router(instagram_legacy.router)
 app.include_router(inbox_routes.router)
 app.include_router(cook_routes.router)
+app.include_router(facts_routes.router)
 app.include_router(orders_routes.router)
 app.include_router(public_routes.router)
 
@@ -725,6 +728,8 @@ async def update_settings(body: SettingsUpdate):
     if name or language:
         await workspaces.update(current_workspace(), name or None, language)
     await shop_settings.save(data)
+    if emptied := [k for k in (*shop_facts.FIELDS, "shop_tone") if data.get(k) == ""]:
+        await shop_facts.forget(emptied)
 
     if _posting_scheduler and any(k in data for k in ("post_times", "post_timezone")):
         await _posting_scheduler._dropos_plan(current_workspace())

@@ -1,7 +1,7 @@
 """The assistant that answers customers.
 
-It sees the last messages, what the owner wrote about the shop and the products
-on sale. Supplier cost, margin and links are never part of what it is given, so
+It sees the last messages, what the owner wrote and Nore learned about the shop,
+and the products on sale. Supplier cost, margin and links are never part of what it is given, so
 no message can make it reveal them. What it writes back is checked against the
 same facts: a price, a percentage or a number of days that is not in the shop's
 data goes to the owner instead of the customer."""
@@ -19,9 +19,11 @@ import ai_usage
 import content_ai
 import conversations
 import messaging
+import shop_facts
 import shop_settings
 from database import db
 from instagram_replies import match_rule
+from shop_facts import NUMBER as _NUMBER, PROMISES as _PROMISES, SUPPLIER as _SUPPLIER, value as _value
 from tenancy import use_workspace
 
 log = logging.getLogger(__name__)
@@ -31,14 +33,13 @@ CONFIDENT = 0.8
 INTENTS = ("product", "order", "delivery", "payment", "greeting", "other",
            "complaint", "refund", "payment_proof", "person", "angry")
 HANDOFF_INTENTS = ("complaint", "refund", "payment_proof", "person", "angry")
-SHOP_FACTS = {"shop_delivery": "delivery", "shop_payment": "payment", "shop_returns": "returns", "shop_hours": "hours"}
+SHOP_FACTS = {**shop_facts.FIELDS, "shop_more": "more"}
 
 _PARALLEL = 4
 
 
 # ── What the assistant may know ────────────────────────────────────────────────
 
-_SUPPLIER = re.compile(r"https?://\S+|www\.\S+|[^\n.]*(?:¥|￥|\bCNY\b|\bRMB\b|yuan|1688|taobao|cssbuy|alibaba)[^\n.]*", re.I)
 _LATIN = dict(zip("აბგდევზთიკლმნოპჟრსტუფქღყშჩცძწჭხჯჰ",
                   ("a b g d e v z t i k l m n o p zh r s t u p k gh q sh ch ts dz ts ch kh j h").split()))
 
@@ -167,7 +168,6 @@ def _clean(result: dict, products: list[dict]) -> dict:
 
 # ── Checking what it wrote ─────────────────────────────────────────────────────
 
-_NUMBER = r"\d+(?:[.,]\d+)?"
 _UNITS = {
     "money": r"₾|\$|€|ლარ|თეთრ|დოლარ|ევრო|lar[is]?\b|larad|gel\b|usd\b|eur|dollar|лар|руб|долл",
     "percent": r"%|პროცენტ|procent|percent|процент",
@@ -183,13 +183,6 @@ _UNITS = {
 _CLAIM = re.compile(rf"({_NUMBER})\s*(?:[-–—]\s*({_NUMBER}))?[-\s]*(?:"
                     + "|".join(f"(?P<{name}>{words})" for name, words in _UNITS.items())
                     + rf")|(?P<sign>[₾$€])\s*({_NUMBER})", re.I)
-# Promises made without a number: they need the same word in the shop's own data
-_PROMISES = (r"უფასო|upaso|ufaso|\bfree\b|бесплатн", r"ფასდაკლ|pasdakl|fasdakl|discount|\bsale\b|скидк|აქცია|aqcia",
-             r"გარანტი|garanti|guarantee|warranty|гаранти", r"დღესვე|dgesve|\btoday\b|сегодня|\bხვალ|\bxval|\bkhval|tomorrow|завтра")
-
-
-def _value(number: str) -> float:
-    return round(float(number.replace(",", ".")), 2)
 
 
 def _claims(text: str) -> list[tuple[str, tuple[float, ...]]]:
@@ -304,7 +297,7 @@ async def answer(conversation_id: int) -> str:
         return await hand_over("limit")
 
     linked = [m["product_id"] for m in history if m["product_id"]]
-    products = _pick_products(await _products_on_sale(), linked, question)
+    settings, products = await shop_facts.fill(settings, _pick_products(await _products_on_sale(), linked, question))
     raw = await generate(*build_prompt(settings, products, history), settings)
     if await _newest(conversation_id) != started_at:
         return "outdated"       # something new was said meanwhile, it is answered in the next round

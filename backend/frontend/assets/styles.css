@@ -432,6 +432,15 @@ select.state:hover { border-color: var(--b2); }
 .added > div + div { border-top: 1px solid var(--b1); }
 .added img, .added .nopic { width: 44px; height: 44px; border-radius: 10px; object-fit: cover; background: var(--s3); }
 .added b { flex: 1; min-width: 0; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.facts-ask h3, .facts-known h3 { font: 600 16px/1.4 var(--ff-b); margin: 4px 0; }
+.facts-ask:not(:empty) { margin-bottom: 20px; }
+.learned > div { display: flex; align-items: center; gap: 4px; padding: 8px 0; }
+.learned > div + div { border-top: 1px solid var(--b1); }
+.learned span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.learned small { display: block; color: var(--t3); }
+.learned .good svg { width: 20px; height: 20px; }
+textarea[data-shop] { min-height: 44px; resize: none; overflow: hidden; }
+.learned del { display: block; color: var(--t4); }
 .gel { display: flex; align-items: center; gap: 6px; }
 .gel input { min-width: 0; }
 .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 12px; margin-bottom: 14px; }

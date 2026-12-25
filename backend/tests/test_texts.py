@@ -5,7 +5,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "frontend" / "assets"
 PAGES = [p for p in ("core.js", "overview.js", "orders.js", "inbox.js", "cook.js", "posts.js", "settings.js", "guide.js") if (ASSETS / p).exists()]
-ROUTES = ("auth.py", "inbox.py", "instagram.py", "cook.py", "orders.py")
+ROUTES = ("auth.py", "inbox.py", "instagram.py", "cook.py", "orders.py", "facts.py")
 NOT_FOR_SHOPS = {"Invalid JSON", "Invalid signed request", "Forbidden", "Invalid signature",
                  "This is the platform owner's shop. It cannot be deleted here."}
 

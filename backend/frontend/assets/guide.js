@@ -50,6 +50,7 @@ async function watchSync(mine) {
     if (guide !== mine) return;
     if (guide.step === 'connect') guideConnect();
     if (guide.step === 'products' && before?.posts !== guide.sync?.posts) guideProducts();
+    if (guide.step === 'shop' && before?.facts !== guide.sync?.facts) guideLearning();
     if (guide.sync && !syncing(guide.sync)) return;
     await new Promise(ok => setTimeout(ok, 1200));
   }
@@ -60,10 +61,10 @@ function guideConnect() {
     const busy = on && (!sync || sync[part] === 'waiting'), bad = on && sync && !['waiting', 'done', 'none'].includes(sync[part]);
     return `<li>${IC[icon]}<span>${t(name)}</span>${on && sync ? `<b>${n}</b>` : ''}${busy ? '<i class="spin"></i>' : bad ? `<i class="err-txt">${IC.warn}</i>` : on ? `<i class="good">${IC.check}</i>` : ''}</li>`;
   };
-  const failed = sync && ['chats', 'posts'].find(p => !['waiting', 'done', 'none'].includes(sync[p]));
+  const failed = sync && ['chats', 'posts', 'facts'].find(p => !['waiting', 'done', 'none'].includes(sync[p]));
   const c = sync?.counts || {};
   $('guide').innerHTML = `${igConnectBox(s, true)}
-    <ul class="incoming" aria-live="polite">${row('chat', 'guide.chats', c.chats, 'chats')}${row('st_reply', 'guide.messages', c.messages, 'chats')}${row('photo', 'nav.posts', c.posts, 'posts')}${row('box', 'nav.products', c.products, 'posts')}</ul>
+    <ul class="incoming" aria-live="polite">${row('chat', 'guide.chats', c.chats, 'chats')}${row('st_reply', 'guide.messages', c.messages, 'chats')}${row('photo', 'nav.posts', c.posts, 'posts')}${row('box', 'nav.products', c.products, 'posts')}${row('spark', 'guide.facts', c.facts, 'facts')}</ul>
     ${failed && !syncing(sync) ? `<div class="note warn"><div>${t(sync[failed] === 'refused' ? `guide.refused.${failed}` : 'guide.failed')}</div><button class="btn" onclick="guideRetry(this)">${t('retry')}</button></div>` : ''}
     ${guideFoot(on ? guideNextButton() : `<button type="button" class="btn btn-ghost" onclick="guideNext()">${t('guide.later')}</button>`, false)}`;
 }
@@ -118,15 +119,20 @@ function guideOwn() { navigate('products'); editProduct(null, renderPage); }
 function guideShop() {
   const s = settingsData;
   $('guide').innerHTML = `<form onsubmit="guideSaveShop(event)">${fieldRow(t('owner_name'), `<input type="text" id="g-owner_name" maxlength="60" autocomplete="given-name" value="${escHtml(s.owner_name)}"/>`)}
-    ${SHOP_FIELDS.map(k => fieldRow(t(k), `<input type="text" id="g-${k}" maxlength="${k === 'shop_tone' ? 300 : 1000}" value="${escHtml(s[k])}" placeholder="${t(`${k}.example`)}"/>`)).join('')}
-    ${guideFoot(`<button class="btn btn-primary">${t('next')}</button>`)}</form>`;
+    <div id="g-learning"></div>${shopFields(s, '', 'g')}
+    ${guideFoot(`<button class="btn btn-primary">${t(guide.only ? 'cook.save' : 'next')}</button>`, !guide.only)}</form>`;
+  guideLearning();
+}
+function guideLearning() {
+  $('g-learning').innerHTML = guide.sync?.facts === 'waiting' ? loadingState(t('guide.learning')) : '';
+  loadFacts();
 }
 async function guideSaveShop(ev) {
   ev.preventDefault();
-  const body = Object.fromEntries(['owner_name', ...SHOP_FIELDS].map(k => [k, $(`g-${k}`).value.trim()]).filter(([k, v]) => v !== (settingsData[k] || '')));
+  const body = Object.fromEntries([$('g-owner_name'), ...$('guide').querySelectorAll('[data-shop]')].filter(el => el.value.trim() !== el.defaultValue.trim()).map(el => [el.id.slice(2), el.value.trim()]));
   try {
     if (Object.keys(body).length) { await withBusy(ev.submitter, () => api('/settings', 'PATCH', body)); Object.assign(settingsData, body); renderSidebar(); }
-    guideNext();
+    if (guide.only) closeSheet(); else guideNext();
   } catch(e) {}
 }
 

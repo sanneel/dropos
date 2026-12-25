@@ -99,7 +99,7 @@ def test_chats_and_posts_come_in(shop, meta, plain):
     meta.plain_only = plain
     state = _sync(shop)
     assert (state["status"], state["chats"], state["posts"]) == ("done", "done", "done")
-    assert state["counts"] == {"chats": 2, "messages": 4, "posts": 3, "products": 1}
+    assert state["counts"] == {"chats": 2, "messages": 4, "posts": 3, "products": 1, "facts": 0}
     new, old = shop.chats()
     assert (new["title"], new["status"], new["unread"], new["window_open"], new["ai_working"]) == ("mari", "needs_you", 1, True, False)
     assert (old["title"], old["status"], old["unread"], old["window_open"]) == ("gio", "done", 0, False)
@@ -109,7 +109,7 @@ def test_chats_and_posts_come_in(shop, meta, plain):
 def test_a_second_run_adds_nothing_and_does_not_bring_back_a_deleted_chat(shop, meta):
     _sync(shop)
     shop.delete(f"/api/inbox/conversations/{shop.chats()[1]['id']}")
-    assert _sync(shop, connect=False)["counts"] == {"chats": 1, "messages": 2, "posts": 3, "products": 1}
+    assert _sync(shop, connect=False)["counts"] == {"chats": 1, "messages": 2, "posts": 3, "products": 1, "facts": 0}
 
 
 def test_live_messages_are_not_doubled(shop, meta):
@@ -189,6 +189,8 @@ def ai(monkeypatch):
     said, asked = {}, []
 
     async def gemini(system, prompt, settings, tokens, temperature=0.7, schema=None, images=None):
+        if "posts" not in json.loads(prompt):
+            return {"facts": []}
         posts = json.loads(prompt)["posts"]
         asked.append((posts, images))
         if any(p["caption"] not in said for p in posts):
@@ -291,7 +293,7 @@ def test_shops_do_not_mix(two_shops, meta):
     assert _found(b) == {"added": [], "items": []} and b.chats() == []
     assert b.post(f"/api/instagram/found-products/{post}/skip").status_code == 404
     assert b.post("/api/instagram/found-products", json={"items": [{"id": post, "name": "Mine", "price": 5}]}).json() == {"added": 0}
-    assert b.get("/api/instagram/sync").json()["counts"] == {"chats": 0, "messages": 0, "posts": 0, "products": 0}
+    assert b.get("/api/instagram/sync").json()["counts"] == {"chats": 0, "messages": 0, "posts": 0, "products": 0, "facts": 0}
 
 
 def test_old_chats_are_left_out_when_messages_are_kept_for_some_days(shop, meta, monkeypatch):

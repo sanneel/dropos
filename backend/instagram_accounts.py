@@ -72,10 +72,10 @@ async def connect(*, ig_user_id: str, username: str, token: str, login_type: str
 
 
 async def queue_sync(ig_user_id: str) -> None:
-    """instagram_sync.py picks this up and reads the chats and posts."""
+    """instagram_sync.py picks this up and reads everything."""
     await db.execute("""
-        INSERT INTO instagram_syncs (workspace_id, ig_user_id) VALUES (:ws,$1)
-        ON CONFLICT (workspace_id) DO UPDATE SET ig_user_id=EXCLUDED.ig_user_id, status='waiting', chats='waiting', posts='waiting',
+        INSERT INTO instagram_syncs (workspace_id, ig_user_id, facts) VALUES (:ws,$1,'waiting')
+        ON CONFLICT (workspace_id) DO UPDATE SET ig_user_id=EXCLUDED.ig_user_id, status='waiting', chats='waiting', posts='waiting', facts='waiting',
             chats_until = CASE WHEN instagram_syncs.ig_user_id = EXCLUDED.ig_user_id THEN instagram_syncs.chats_until END
     """, ig_user_id)
 
