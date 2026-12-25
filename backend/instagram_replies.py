@@ -118,7 +118,7 @@ async def process_webhook(body: dict, settings: dict, db) -> dict:
             lead = is_lead(text, settings)
             new_id = await db.inbox_add(external_id, kind, sender_id, sender_name, text, media_id, is_lead=lead, auto_reply=reply)
             if new_id and lead:
-                await activity.record("lead_received", f"Possible order from {sender_name or sender_id}: “{(text or '')[:80]}”", meta={"inbox_id": new_id, "kind": kind}, level="warn")
+                await activity.record("lead_received", "Possible order in the Inbox", meta={"inbox_id": new_id, "kind": kind}, level="warn")
         except Exception as exc:
             log.debug("inbox capture failed: %s", exc)
 
@@ -158,7 +158,7 @@ async def process_webhook(body: dict, settings: dict, db) -> dict:
                 if ok:
                     stats["comments_replied"] += 1
                     await db.log_comment_reply(comment_id, ",".join(rule["keywords"]) or "*", "comment")
-                    await activity.record("reply_sent", f"Replied to a comment from {sender_name or sender}: “{rule['reply'][:60]}”")
+                    await activity.record("reply_sent", "Replied to a comment")
 
             # ── Direct messages (field "messages" → messaging events) ───────
             for event in entry.get("messaging") or []:
@@ -187,7 +187,7 @@ async def process_webhook(body: dict, settings: dict, db) -> dict:
                 if ok:
                     stats["dms_replied"] += 1
                     await db.log_comment_reply(mid, ",".join(rule["keywords"]) or "*", "dm")
-                    await activity.record("reply_sent", f"Replied to a DM from {sender}: “{rule['reply'][:60]}”")
+                    await activity.record("reply_sent", "Replied to a message")
 
     if stats["comments_seen"] or stats["dms_seen"]:
         log.info("IG webhook: %s", stats)

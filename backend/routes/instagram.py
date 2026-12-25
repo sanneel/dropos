@@ -10,12 +10,15 @@ from typing import Optional
 import jwt
 from fastapi import APIRouter, BackgroundTasks, Form, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
+from pydantic import BaseModel
 
 import activity
 import instagram_accounts
 import instagram_connect
 import instagram_replies
+import privacy
 import shop_settings
+import webhook_queue
 from config import platform
 from database import db
 from meta_api import MetaError, parse_signed_request, webhook_signature_ok
@@ -90,8 +93,28 @@ async def _finish(code: str, redirect: str) -> str:
     accounts = await source.list_accounts(grant["access_token"])
     if not accounts:
         return "no_account"
+    if len(accounts) > 1:
+        await instagram_connect.hold_for_choice(grant, accounts)
+        return "choose"
     await instagram_connect.finish(grant, accounts[0])
     return "connected"
+
+
+class Choice(BaseModel):
+    id: str
+
+
+@router.post("/oauth/choose")
+async def oauth_choose(body: Choice):
+    try:
+        if not await instagram_connect.choose(body.id):
+            raise HTTPException(410, "This choice has expired. Press Connect Instagram again.")
+    except instagram_accounts.AccountTaken:
+        raise HTTPException(409, "This Instagram account is already connected to another shop.")
+    except MetaError as exc:
+        log.warning("Instagram connect failed: %s (code %s)", exc.kind, exc.code)
+        raise HTTPException(502, "Meta did not answer as expected. Try again.")
+    return {"ok": True}
 
 
 @router.post("/oauth/disconnect")
@@ -111,7 +134,7 @@ async def _signed_workspace(signed_request: str) -> Optional[int]:
 
 
 @router.post("/oauth/deauthorize")
-async def oauth_deauthorize(signed_request: str = Form("")):
+async def oauth_deauthorize(bg: BackgroundTasks, signed_request: str = Form("")):
     """Meta calls this when the owner removes DropOS in their Meta or Instagram settings."""
     workspace_id = await _signed_workspace(signed_request)
     if workspace_id:
@@ -119,20 +142,17 @@ async def oauth_deauthorize(signed_request: str = Form("")):
             await instagram_accounts.disconnect("revoked")
             await activity.record("config", "Instagram access was removed on Meta's side. Connect it again to keep going.",
                                   level="warn")
+    else:
+        # The id can belong to the person who logged in, whom we do not know. The tokens tell who left.
+        bg.add_task(instagram_connect.check_accounts)
     return {"ok": True}
 
 
 @router.post("/oauth/data-deletion")
 async def oauth_data_deletion(request: Request, signed_request: str = Form("")):
     """Meta calls this when the owner asks for their data to be deleted."""
-    workspace_id = await _signed_workspace(signed_request)
-    if workspace_id:
-        with use_workspace(workspace_id):
-            await instagram_accounts.forget()
-            await db.execute("DELETE FROM inbox_messages WHERE workspace_id=:ws")
-            await activity.record("config", "Instagram account and messages deleted on the owner's request", level="warn")
-    code = secrets.token_urlsafe(9)
-    return {"url": f"{request_base(request)}/?deletion={code}", "confirmation_code": code}
+    code = await privacy.handle_deletion_request(await _signed_workspace(signed_request))
+    return {"url": f"{request_base(request)}/data-deletion/{code}", "confirmation_code": code}
 
 
 @router.get("/webhook")
@@ -154,22 +174,13 @@ async def webhook_receive(request: Request, bg: BackgroundTasks):
         body = json.loads(raw)
     except ValueError:
         raise HTTPException(400, "Invalid JSON")
-    bg.add_task(_process, body)
+    if await webhook_queue.store(body):
+        bg.add_task(webhook_queue.drain, handle_event)
     return {"ok": True}
 
 
-async def _process(body: dict) -> None:
-    for entry in (body.get("entry") or []) if isinstance(body, dict) else []:
-        workspace_id = await instagram_accounts.find_workspace(str(entry.get("id") or ""))
-        if not workspace_id:
-            log.warning("Webhook for an unknown Instagram account dropped")
-            continue
-        with use_workspace(workspace_id):
-            try:
-                await instagram_replies.process_webhook({"object": body.get("object"), "entry": [entry]},
-                                                        await shop_settings.load(), db)
-            except Exception as exc:
-                log.error("Webhook processing failed: %s", type(exc).__name__)
+async def handle_event(entry: dict) -> None:
+    await instagram_replies.process_webhook({"object": "instagram", "entry": [entry]}, await shop_settings.load(), db)
 
 
 @router.get("/reply-log")

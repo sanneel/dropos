@@ -6,6 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+import httpx
 import pytest
 
 BACKEND = Path(__file__).resolve().parent.parent
@@ -133,7 +134,9 @@ def clean(server, monkeypatch):
     main.limiter.reset()
     security._failures.clear()
     monkeypatch.setenv("META_APP_SECRET", META_SECRET)
-    monkeypatch.setattr(meta_api, "transport", None)
+    # Tests never reach the real Meta
+    monkeypatch.setattr(meta_api, "transport", httpx.MockTransport(
+        lambda request: httpx.Response(503, json={"error": {"message": "no Meta in tests", "code": 2}})))
     server.cookies.clear()
     return server
 

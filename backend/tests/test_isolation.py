@@ -193,7 +193,7 @@ def test_every_table_with_shop_data_is_guarded_and_erased(clean):
     assert {r["table_name"] for r in rows} == set(migrations.TENANT_TABLES)
 
 
-CROSS_SHOP = ("{where}", "WHERE ig_user_id=$1", "WHERE login_type=$1")   # built from parts, or meant to find the shop
+CROSS_SHOP = ("{where}", "WHERE ig_user_id=$1", "WHERE login_type=$1", "UPDATE webhook_events SET attempts", "FROM webhook_events WHERE", "WHERE expires_at < now()")   # built from parts, or meant to find the shop
 
 
 def test_every_query_in_the_code_names_the_shop():

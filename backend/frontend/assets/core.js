@@ -375,6 +375,7 @@ async function logout(tellServer = true) {
 const IG_RETURN = {
   connected: ['Instagram connected', 'success'],
   cancelled: ['Instagram was not connected. Nothing was changed.', 'info'],
+  choose:    ['Pick the account customers write to.', 'info'],
   taken:     ['This Instagram account is already connected to another shop.', 'error'],
   no_account: ['No Instagram account was shared. Connect again and pick your professional account.', 'error'],
   expired:   ['That connection attempt expired. Press Connect Instagram again.', 'error'],

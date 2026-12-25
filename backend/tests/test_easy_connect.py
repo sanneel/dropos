@@ -235,7 +235,7 @@ def test_the_renewal_round_covers_every_shop(app, clean):
     other.connect_instagram("555", login_type="instagram")
     age(shop, 10, 2)
     age(other, 10, 2)
-    clean.portal.call(instagram_oauth.refresh_all)
+    clean.portal.call(instagram_oauth.check_all)
     assert account(shop)["access_token"] == account(other)["access_token"] == "LONG-2"
     sent = {c.url.params["access_token"] for c in ig.calls if c.url.path == "/refresh_access_token"}
     assert sent == {"LONG-1", "TOKEN-555"}

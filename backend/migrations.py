@@ -20,7 +20,7 @@ _ORIGINAL_TABLES = (
     "ai_recommendations", "brands", "brand_keywords", "activity_log", "inbox_messages", "enrichment_log",
 )
 # Deleting a workspace empties all of these. The guard in database.py covers them too.
-TENANT_TABLES = _ORIGINAL_TABLES + ("workspace_settings", "instagram_accounts")
+TENANT_TABLES = _ORIGINAL_TABLES + ("workspace_settings", "instagram_accounts", "instagram_pending", "webhook_events")
 
 _UNIQUE_PER_WORKSPACE = (
     ("products", "source_id"),
@@ -41,6 +41,7 @@ async def _once(conn, name: str) -> bool:
 
 async def run(conn) -> None:
     await _accounts_schema(conn)
+    await _meta_schema(conn)
     await _scope_tables(conn)
     await _unique_per_workspace(conn)
     if await _once(conn, "move_single_shop_to_workspace_1"):
@@ -100,6 +101,32 @@ async def _accounts_schema(conn) -> None:
     """)
     await conn.execute("INSERT INTO workspaces (id, name) VALUES (1, 'My shop') ON CONFLICT DO NOTHING")
     await conn.execute("SELECT setval('workspaces_id_seq', (SELECT MAX(id) FROM workspaces))")
+
+
+async def _meta_schema(conn) -> None:
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS instagram_pending (
+            workspace_id    INTEGER PRIMARY KEY REFERENCES workspaces(id) ON DELETE CASCADE,
+            grant_encrypted TEXT NOT NULL,
+            accounts        TEXT NOT NULL,
+            expires_at      TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS webhook_events (
+            id           BIGSERIAL PRIMARY KEY,
+            workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            payload      TEXT NOT NULL,
+            attempts     INTEGER NOT NULL DEFAULT 0,
+            next_try_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+            received_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS idx_webhook_events_due ON webhook_events(next_try_at, id);
+        CREATE TABLE IF NOT EXISTS deletion_requests (
+            code         TEXT PRIMARY KEY,
+            status       TEXT NOT NULL CHECK (status IN ('done', 'manual')),
+            requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            finished_at  TIMESTAMPTZ
+        );
+    """)
 
 
 async def _scope_tables(conn) -> None:

@@ -6,12 +6,11 @@ New installations use meta_unified.py, which has the same functions.
   1. authorize_url()   where the Connect button sends the browser
   2. exchange_code()   code, then a 1 hour token, then a 60 day token
   3. list_accounts()   the one account that logged in
-  4. refresh_loop()    renews the token about once a month
+  4. check_all()       renews tokens about once a month
 
 Docs: https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-instagram-login/business-login
 """
 
-import asyncio
 import logging
 from datetime import datetime, timezone
 from urllib.parse import urlencode
@@ -31,7 +30,6 @@ GRAPH = "https://graph.instagram.com"
 
 _DAY = 86400
 _RENEW_WHEN_LEFT = 30 * _DAY
-_CHECK_EVERY = 6 * 3600
 
 
 def scopes() -> list[str]:
@@ -139,7 +137,7 @@ async def refresh_if_due(account: dict) -> str:
     return "renewed"
 
 
-async def refresh_all() -> None:
+async def check_all() -> None:
     for account in await instagram_accounts.list_all(LOGIN_TYPE):
         with use_workspace(account["workspace_id"]):
             try:
@@ -150,12 +148,3 @@ async def refresh_all() -> None:
                     log.info("Instagram token of workspace %s: %s", account["workspace_id"], outcome)
             except Exception as exc:
                 log.warning("Instagram token check failed for workspace %s: %s", account["workspace_id"], type(exc).__name__)
-
-
-async def refresh_loop() -> None:
-    while True:
-        try:
-            await refresh_all()
-        except Exception as exc:
-            log.warning("Instagram token check failed: %s", type(exc).__name__)
-        await asyncio.sleep(_CHECK_EVERY)

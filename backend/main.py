@@ -64,7 +64,6 @@ import content_ai
 import keyword_lab
 import instagram
 import instagram_connect
-import instagram_oauth
 import instagram_private
 import instagram_replies
 import link_import
@@ -74,10 +73,12 @@ import shop_settings
 import ai_assistant
 import decision_memory
 import preference_analyzer
+import webhook_queue
 import workspaces
 from routes import auth as auth_routes
 from routes import instagram as instagram_routes
 from routes import instagram_legacy
+from routes import public as public_routes
 from utils.google_auth import configure_google_credentials_from_env
 from worker import run_worker_loop, process_queued_items
 
@@ -197,7 +198,8 @@ async def _start_background() -> None:
 
     _start(run_worker_loop())
     _start(process_queued_items())
-    _start(instagram_oauth.refresh_loop())
+    _start(instagram_connect.check_loop())
+    _start(webhook_queue.run_loop(instagram_routes.handle_event))
 
     _scheduler = create_scheduler()
     _scheduler.start()
@@ -312,6 +314,7 @@ async def owner_only() -> None:
 app.include_router(auth_routes.router)
 app.include_router(instagram_routes.router)
 app.include_router(instagram_legacy.router)
+app.include_router(public_routes.router)
 
 # ── Routes & Mounts ────────────────────────────────────────────────────────
 

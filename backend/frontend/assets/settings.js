@@ -43,6 +43,12 @@ function instagramPanel(s) {
 }
 
 function igConnectBox(o) {
+  if ((o.choose || []).length) return `
+    <div class="card-sm">
+      <b>Which account is your shop?</b>
+      <div class="help" style="margin:4px 0 10px">You shared ${o.choose.length} accounts. Pick the one customers write to.</div>
+      ${o.choose.map(a => `<button class="btn" style="display:block;width:100%;margin-bottom:8px;text-align:left" data-id="${escHtml(a.id)}" onclick="igChoose(this)">@${escHtml(a.username)}</button>`).join('')}
+    </div>`;
   if (o.connected) return `
     <div class="hint ok">
       <b>Connected as @${escHtml(o.username || '')}</b>
@@ -70,6 +76,11 @@ async function igConnect(btn) {
     window.location.href = r.url;
   } catch(e) {
   } finally { if (btn) { btn.disabled = false; btn.textContent = label; } }
+}
+async function igChoose(btn) {
+  btn.disabled = true;
+  try { await api('/instagram/oauth/choose', 'POST', { id: btn.dataset.id }); toast('Instagram connected', 'success'); refreshStats(); renderSettings(currentTab); }
+  catch(e) { btn.disabled = false; }
 }
 async function igDisconnect() {
   if (!confirm('Disconnect Instagram? Messages and posting stop until you connect again.')) return;
