@@ -401,7 +401,7 @@ function _handleReturnFlags() {
 
 async function loadSettings() {
   settingsData = await api('/settings');
-  if (settingsData.advanced_mode && settingsData.show_advanced && !ADVANCED_PAGES.length) await loadScript('assets/advanced.js?v=46').then(() => loadAdvanced());
+  if (settingsData.advanced_mode && settingsData.show_advanced && !ADVANCED_PAGES.length) await loadScript('assets/advanced.js?v=47').then(() => loadAdvanced());
   return settingsData;
 }
 async function bootApp() {

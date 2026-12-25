@@ -37,7 +37,7 @@ function shopForm(s) {
   return fieldRow(t('shop.name'), `<input type="text" id="f-store_name" maxlength="80" value="${escHtml(s.store_name)}" onchange="saveShopField(this)"/>`)
     + shopFields(s, 'onchange="saveShopField(this)"');
 }
-const shopFields = (s, more = '', id = 'f') => `<div class="facts-ask"></div>${SHOP_FIELDS.map(k => fieldRow(t(k), `<textarea id="${id}-${k}" data-shop="${k}" rows="1" maxlength="${k === 'shop_tone' ? 300 : 1000}" placeholder="${t(`${k}.example`)}" oninput="fitText(this)" ${more}>${escHtml(s[k])}</textarea>`)).join('')}<div class="facts-known"></div>`;
+const shopFields = (s, more) => `<div class="facts-ask"></div>${SHOP_FIELDS.map(k => fieldRow(t(k), `<textarea id="f-${k}" data-shop="${k}" rows="1" maxlength="${k === 'shop_tone' ? 300 : 1000}" placeholder="${t(`${k}.example`)}" oninput="fitText(this)" ${more}>${escHtml(s[k])}</textarea>`)).join('')}<div class="facts-known"></div>`;
 
 function fitText(el) { el.style.height = 'auto'; el.style.height = `${el.scrollHeight + el.offsetHeight - el.clientHeight}px`; }
 
@@ -75,12 +75,13 @@ function repliesForm(s) {
 }
 
 // ── Instagram ───────────────────────────────────────────────────────────────
-function igConnectBox(o, inGuide = false) {
+const igMissing = o => o.missing_permissions.length ? `<div class="note warn"><div>${t('ig.missing')}</div><button class="btn" onclick="igConnect(this)">${t('ig.reconnect')}</button></div>` : '';
+function igConnectBox(o) {
   if ((o.choose || []).length) return `<p style="margin-bottom:10px"><b>${t('ig.choose')}</b></p>
     ${o.choose.map(a => `<button class="btn btn-wide" style="margin-bottom:8px" data-id="${escHtml(a.id)}" onclick="igChoose(this)">@${escHtml(a.username)}</button>`).join('')}`;
   if (o.connected) return `
-    ${o.missing_permissions.length ? `<div class="note warn"><div>${t('ig.missing')}</div><button class="btn" onclick="igConnect(this)">${t('ig.reconnect')}</button></div>` : ''}
-    <div class="setting"><div><b>@${escHtml(o.username)}</b> · ${t('ig.connected')}</div>${inGuide ? '' : `<div class="row"><button class="btn" onclick="syncAgain(this)">${t('ig.sync')}</button><button class="btn" onclick="igDisconnect()">${t('ig.disconnect')}</button></div>`}</div>`;
+    ${igMissing(o)}
+    <div class="setting"><div><b>@${escHtml(o.username)}</b> · ${t('ig.connected')}</div><div class="row"><button class="btn" onclick="syncAgain(this)">${t('ig.sync')}</button><button class="btn" onclick="igDisconnect()">${t('ig.disconnect')}</button></div></div>`;
   if (!o.ready) return `<div class="note warn"><div>${t('ig.not_ready')}</div></div>`;
   return `${o.needs_reconnect ? `<div class="note warn"><div>${t('ig.lost')}</div></div>` : ''}
     <button class="btn btn-primary btn-wide" onclick="igConnect(this)">${t('ig.connect')}</button>`;

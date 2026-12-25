@@ -330,3 +330,12 @@ def test_the_app_loads_on_its_own():
     ("სამაჯურები, იყო 45 ₾, ახლა 35 ₾", "სამაჯურები"), ("#new\n✨", ""), ("", ""), ("Lamp 59 GEL", "Lamp")])
 def test_name_in_a_caption(text, name):
     assert post_products.name_in(text) == name
+
+
+def test_the_popup_sees_the_photos_arrive(two_shops, meta):
+    a, b = two_shops
+    _sync(a)
+    state = a.get("/api/instagram/sync").json()
+    assert [(p["price"], p["out"]) for p in state["photos"]] == [(59, False), (None, False), (None, False)]
+    assert all(p["image"].startswith(f"/api/media/{a.id}/") for p in state["photos"]) and state["learned"] == []
+    assert b.get("/api/instagram/sync").json()["photos"] == []

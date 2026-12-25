@@ -117,7 +117,7 @@ async def _filled_from_shop():
 
 def test_a_chat_fact_needs_two_customers_or_the_owner(shop, quiet, ai):
     _chat(quiet, ANNA, "are you open on sunday", "we work every day 11:00 to 20:00")
-    _chat(quiet, BEKA, "gift wrap?", "yes, gift wrap is 3 GEL")
+    _chat(quiet, BEKA, "gift wrap?", "yes, gift wrap is 3 GEL", days=1)
     ai.facts = [("every day", {"topic": "hours", "fact": "Open every day 11:00 to 20:00", "same_as": "Open every day 11:00 to 20:00"}),
                 ("gift wrap", {"topic": "orders", "fact": "Gift wrap costs 3 GEL"})]
     _sync(shop)

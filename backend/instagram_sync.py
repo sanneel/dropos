@@ -50,7 +50,13 @@ async def state() -> dict:
         (SELECT COUNT(*) FROM posts WHERE workspace_id=:ws AND status='posted') AS posts,
         (SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND stage='LIVE') AS products,
         (SELECT COUNT(*) FROM shop_facts WHERE workspace_id=:ws AND status='on' AND topic <> 'tone') AS facts""")
-    return {"status": row["status"] if row else "none", "chats": row["chats"] if row else "none",
+    photos = await db.fetch("""SELECT p.id, p.images, p.kind, o.sell_price_eur AS price FROM posts p
+        LEFT JOIN products o ON o.workspace_id=p.workspace_id AND o.id=p.product_id AND o.stage='LIVE'
+        WHERE p.workspace_id=:ws AND p.media_id <> '' AND p.images <> '[]' ORDER BY p.posted_at DESC, p.id DESC LIMIT 24""")
+    learned = await db.fetch("SELECT fact FROM shop_facts WHERE workspace_id=:ws AND status='on' AND topic <> 'tone' ORDER BY said_at DESC, id DESC LIMIT 3")
+    return {"photos": [{"id": r["id"], "image": db.first_image(r["images"]), "price": r["price"], "out": r["kind"] in ("other", "old")} for r in photos],
+            "learned": [r["fact"] for r in learned],
+            "status": row["status"] if row else "none", "chats": row["chats"] if row else "none",
             "posts": row["posts"] if row else "none", "facts": row["facts"] if row else "none", "counts": dict(counts)}
 
 
