@@ -3,7 +3,7 @@ Instagram "Direct login" backend — no Meta developer account needed.
 
 Uses the community instagrapi library (Instagram's private mobile API) with your
 plain Instagram username + password. Running from a home PC (residential IP) is
-the good case for this approach. It covers everything DropOS needs:
+the good case for this approach. It covers everything nore.ge needs:
 
   • posting photos / albums with captions        → post_photos()
   • reading comments on your own recent posts     → poll_loop() → Inbox + auto-reply
@@ -501,58 +501,29 @@ async def reply_dm(thread_id: str, text: str, settings: dict) -> bool:
 # ── Polling: capture → lead flag → auto-reply ─────────────────────────────────
 
 async def process_incoming(db, settings: dict) -> dict:
-    """One polling pass. New messages land in the Inbox exactly like webhook
-    traffic; auto-reply rules run when enabled. Dedup: inbox_add returns None
-    for anything already seen."""
-    from instagram_replies import match_rule, is_lead
-    import activity
+    """One polling pass. New messages land in the Inbox like webhook traffic."""
+    import conversations
+    import instagram_replies
 
-    stats = {"comments_seen": 0, "comments_replied": 0, "dms_seen": 0, "dms_replied": 0, "new": 0}
+    stats = {"comments_seen": 0, "dms_seen": 0, "new": 0}
     data = await fetch_incoming(settings)
     if data.get("error"):
         stats["error"] = data["error"]
         return stats
 
-    comments_on = bool(settings.get("instagram_auto_reply_enabled"))
-    dms_on = bool(settings.get("instagram_dm_reply_enabled"))
-    comment_rules = settings.get("instagram_reply_rules") or []
-    dm_rules = settings.get("instagram_dm_rules") or []
-
-    for c in data["comments"]:
-        stats["comments_seen"] += 1
-        rule = match_rule(c["text"], comment_rules) if comments_on else None
-        new_id = await db.inbox_add(c["external_id"], "comment", c["sender_id"], c["sender_name"],
-                                    c["text"], c["media_id"], is_lead=is_lead(c["text"], settings),
-                                    auto_reply=rule["reply"] if rule else "")
-        if new_id is None:
-            continue
-        stats["new"] += 1
-        if is_lead(c["text"], settings):
-            await activity.record("lead_received", f"Possible order from {c['sender_name'] or 'someone'}: “{c['text'][:80]}”",
-                                  meta={"inbox_id": new_id, "kind": "comment"}, level="warn")
-        if rule and not await db.has_replied_to_comment(c["external_id"]):
-            if await reply_comment(c["media_id"], rule["reply"], settings, c["external_id"].removeprefix("pc:")):
-                stats["comments_replied"] += 1
-                await db.log_comment_reply(c["external_id"], ",".join(rule["keywords"]) or "*", "comment")
-                await activity.record("reply_sent", f"Replied to {c['sender_name'] or 'a comment'}: “{rule['reply'][:60]}”")
-
-    for m in data["dms"]:
-        stats["dms_seen"] += 1
-        rule = match_rule(m["text"], dm_rules) if dms_on else None
-        new_id = await db.inbox_add(m["external_id"], "dm", m["sender_id"], m["sender_name"],
-                                    m["text"], m["thread_id"], is_lead=is_lead(m["text"], settings),
-                                    auto_reply=rule["reply"] if rule else "")
-        if new_id is None:
-            continue
-        stats["new"] += 1
-        if is_lead(m["text"], settings):
-            await activity.record("lead_received", f"Possible order from {m['sender_name'] or m['sender_id']}: “{m['text'][:80]}”",
-                                  meta={"inbox_id": new_id, "kind": "dm"}, level="warn")
-        if rule and not await db.has_replied_to_comment(m["external_id"]):
-            if await reply_dm(m["thread_id"], rule["reply"], settings):
-                stats["dms_replied"] += 1
-                await db.log_comment_reply(m["external_id"], ",".join(rule["keywords"]) or "*", "dm")
-                await activity.record("reply_sent", f"Replied to a DM from {m['sender_name'] or m['sender_id']}: “{rule['reply'][:60]}”")
+    for kind, items in (("comment", data["comments"]), ("dm", data["dms"])):
+        rules = settings.get("instagram_reply_rules" if kind == "comment" else "instagram_dm_rules") or []
+        rules_on = settings.get("instagram_auto_reply_enabled" if kind == "comment" else "instagram_dm_reply_enabled")
+        for item in items:
+            stats[f"{kind}s_seen"] += 1
+            conversation_id = await conversations.receive(
+                account="", customer_id=item["sender_id"], username=item["sender_name"], meta_id=item["external_id"],
+                text=item["text"], channel=f"private_{kind}", thread_ref=item["media_id" if kind == "comment" else "thread_id"])
+            if conversation_id is None:
+                continue
+            stats["new"] += 1
+            if rules_on:
+                await instagram_replies.answer_by_rule(conversation_id, item["text"], rules, item["external_id"])
 
     _state.update(last_poll_at=_iso(_now()), last_poll_new=stats["new"])
     if stats["new"]:

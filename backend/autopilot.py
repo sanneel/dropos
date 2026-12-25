@@ -22,6 +22,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+import conversations
 from config.runtime import get_config
 
 log = logging.getLogger(__name__)
@@ -166,7 +167,7 @@ async def status(db, settings: dict, posting_jobs: list | None = None, scan_loop
     today = _today_start_iso(tz)
     counts = await db.activity_counts(today)
     stats = await db.get_stats()
-    inbox = await db.inbox_counts()
+    inbox = await conversations.counts()
     last_job = await db.last_job_time()
     posts_today = await db.count_posts_since(today)
     master = enabled(settings)
@@ -198,18 +199,18 @@ async def status(db, settings: dict, posting_jobs: list | None = None, scan_loop
     if _b(settings.get("local_scraping_only")):
         scan_blockers.append("Server scraping is disabled (local scraping only)")
     elif not (settings.get("cssbuy_username") and settings.get("cssbuy_password")):
-        scan_blockers.append("Product search is not set up on this DropOS")
+        scan_blockers.append("Product search is not set up on this installation")
     if not active_brands:
         scan_blockers.append("No active brands — create one on the Brands page")
     elif not any(kw_counts.values()):
         scan_blockers.append("No active keywords — add or generate some on the Brands page")
 
-    score_blockers = [] if has_ai(settings) else ["No AI key on this DropOS (GEMINI_KEY)"]
+    score_blockers = [] if has_ai(settings) else ["No AI key on this installation (GEMINI_KEY)"]
     if has_ai(settings) and not has_gemini(settings):
         score_blockers.append("Only Groq is set, which cannot see photos. Add GEMINI_KEY for photo scoring")
 
     approve_blockers = [] if has_ai(settings) else ["Needs AI scoring to judge products"]
-    clean_blockers = [] if has_clipdrop(settings) else ["No Clipdrop key on this DropOS (CLIPDROP_KEY)"]
+    clean_blockers = [] if has_clipdrop(settings) else ["No Clipdrop key on this installation (CLIPDROP_KEY)"]
     ig_mode = instagram_mode(settings)
     post_blockers = [] if ig_mode != "none" else ["Connect Instagram in Settings"]
     reply_blockers = []
@@ -241,7 +242,7 @@ async def status(db, settings: dict, posting_jobs: list | None = None, scan_loop
               not reply_blockers, reply_blockers,
               detail=f"{len(settings.get('instagram_reply_rules') or [])} comment rules · {len(settings.get('instagram_dm_rules') or [])} DM rules"
                      + (f" · polls every {int(_f(settings.get('ig_poll_minutes'), 5))}m" if ig_mode == "private" else " · webhook"),
-              today=counts.get("reply_sent", 0), leads=inbox.get("leads", 0), open=inbox.get("open", 0)),
+              today=counts.get("reply_sent", 0), leads=inbox["open_orders"], open=inbox["needs_you"]),
     ]
 
     # "Needs you" — things only a human can do right now
@@ -250,8 +251,8 @@ async def status(db, settings: dict, posting_jobs: list | None = None, scan_loop
         needs.append({"kind": "review", "count": stats["ENRICHED"], "label": "products waiting for your decision", "page": "review"})
     if stats.get("TEXT_REMOVAL", 0):
         needs.append({"kind": "clean", "count": stats["TEXT_REMOVAL"], "label": "photos need text removed", "page": "review:textEdit"})
-    if inbox.get("leads", 0):
-        needs.append({"kind": "lead", "count": inbox["leads"], "label": "possible orders in the inbox", "page": "inbox"})
+    if inbox["open_orders"]:
+        needs.append({"kind": "lead", "count": inbox["open_orders"], "label": "possible orders in the inbox", "page": "inbox"})
     failed = counts.get("post_failed", 0) + counts.get("scan_failed", 0) + counts.get("image_clean_failed", 0)
     if failed:
         needs.append({"kind": "error", "count": failed, "label": "automation errors today", "page": "home:activity"})
@@ -277,5 +278,5 @@ async def status(db, settings: dict, posting_jobs: list | None = None, scan_loop
             "errors": failed,
         },
         "stats": stats,
-        "inbox": inbox,
+        "inbox": {"open": inbox["needs_you"], "leads": inbox["open_orders"]},
     }

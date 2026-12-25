@@ -107,7 +107,7 @@ def _publishable_image_url(image_url: str, settings: dict) -> str:
     # Supabase / other permanent public hosts don't need the proxy
     if ".supabase.co/" in image_url:
         return image_url
-    return f"{base}/api/image?url={quote(image_url, safe='')}"
+    return f"{base}/api/image?jpeg=1&url={quote(image_url, safe='')}"
 
 
 @dataclass

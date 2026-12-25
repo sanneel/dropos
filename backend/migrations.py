@@ -20,7 +20,8 @@ _ORIGINAL_TABLES = (
     "ai_recommendations", "brands", "brand_keywords", "activity_log", "inbox_messages", "enrichment_log",
 )
 # Deleting a workspace empties all of these. The guard in database.py covers them too.
-TENANT_TABLES = _ORIGINAL_TABLES + ("workspace_settings", "instagram_accounts", "instagram_pending", "webhook_events")
+TENANT_TABLES = _ORIGINAL_TABLES + ("workspace_settings", "instagram_accounts", "instagram_pending", "webhook_events",
+                                   "conversations", "messages", "order_cards", "ai_usage")
 
 _UNIQUE_PER_WORKSPACE = (
     ("products", "source_id"),
@@ -42,10 +43,13 @@ async def _once(conn, name: str) -> bool:
 async def run(conn) -> None:
     await _accounts_schema(conn)
     await _meta_schema(conn)
+    await _inbox_schema(conn)
     await _scope_tables(conn)
     await _unique_per_workspace(conn)
     if await _once(conn, "move_single_shop_to_workspace_1"):
         await _move_single_shop(conn)
+    if await _once(conn, "inbox_messages_to_conversations"):
+        await _move_inbox(conn)
     await _admin_from_env(conn)
 
 
@@ -126,6 +130,98 @@ async def _meta_schema(conn) -> None:
             requested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
             finished_at  TIMESTAMPTZ
         );
+    """)
+
+
+async def _inbox_schema(conn) -> None:
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS conversations (
+            id               BIGSERIAL PRIMARY KEY,
+            workspace_id     INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            ig_user_id       TEXT NOT NULL DEFAULT '',
+            channel          TEXT NOT NULL DEFAULT 'dm' CHECK (channel IN ('dm', 'comment', 'private_dm', 'private_comment')),
+            customer_id      TEXT NOT NULL,
+            username         TEXT NOT NULL DEFAULT '',
+            name             TEXT NOT NULL DEFAULT '',
+            thread_ref       TEXT NOT NULL DEFAULT '',
+            status           TEXT NOT NULL DEFAULT 'ai' CHECK (status IN ('ai', 'needs_you', 'done')),
+            reason           TEXT NOT NULL DEFAULT '',
+            unread           INTEGER NOT NULL DEFAULT 0,
+            is_lead          BOOLEAN NOT NULL DEFAULT FALSE,
+            ai_paused        BOOLEAN NOT NULL DEFAULT FALSE,
+            ai_due_at        TIMESTAMPTZ,
+            ai_locked_until  TIMESTAMPTZ,
+            last_message_at  TIMESTAMPTZ NOT NULL DEFAULT now(),
+            last_customer_at TIMESTAMPTZ,
+            created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
+            UNIQUE (workspace_id, channel, customer_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_conversations_list ON conversations(workspace_id, last_message_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_conversations_due ON conversations(ai_due_at) WHERE ai_due_at IS NOT NULL;
+
+        CREATE TABLE IF NOT EXISTS messages (
+            id              BIGSERIAL PRIMARY KEY,
+            workspace_id    INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+            direction       TEXT NOT NULL CHECK (direction IN ('in', 'out')),
+            author          TEXT NOT NULL CHECK (author IN ('customer', 'ai', 'owner')),
+            text            TEXT NOT NULL DEFAULT '',
+            attachments     TEXT NOT NULL DEFAULT '[]',
+            meta_id         TEXT,
+            reply_to        TEXT NOT NULL DEFAULT '',
+            product_id      INTEGER,
+            status          TEXT NOT NULL DEFAULT 'received'
+                            CHECK (status IN ('received', 'draft', 'sending', 'sent', 'failed', 'deleted')),
+            error           TEXT NOT NULL DEFAULT '',
+            sent_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
+            UNIQUE (workspace_id, meta_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_messages_conversation ON messages(conversation_id, id);
+
+        CREATE TABLE IF NOT EXISTS order_cards (
+            conversation_id BIGINT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+            workspace_id    INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            name            TEXT NOT NULL DEFAULT '',
+            phone           TEXT NOT NULL DEFAULT '',
+            address         TEXT NOT NULL DEFAULT '',
+            product         TEXT NOT NULL DEFAULT '',
+            updated_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE TABLE IF NOT EXISTS ai_usage (
+            workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            day          DATE NOT NULL,
+            replies      INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (workspace_id, day)
+        );
+    """)
+
+
+async def _move_inbox(conn) -> None:
+    """Copies the flat message list into conversations. The old rows stay."""
+    channel = """CASE split_part(external_id, ':', 1) WHEN 'pm' THEN 'private_dm' WHEN 'pc' THEN 'private_comment'
+                 ELSE CASE kind WHEN 'comment' THEN 'comment' ELSE 'dm' END END"""
+    await conn.execute(f"""
+        INSERT INTO conversations (workspace_id, ig_user_id, channel, customer_id, username, thread_ref, status, is_lead,
+                                   last_message_at, last_customer_at, created_at)
+        SELECT m.workspace_id, COALESCE(MAX(a.ig_user_id), ''), {channel}, m.sender_id, COALESCE(MAX(m.sender_name), ''),
+               COALESCE((ARRAY_AGG(m.media_id ORDER BY m.id DESC))[1], ''),
+               CASE WHEN bool_and(m.handled = 1) THEN 'done' ELSE 'needs_you' END, bool_or(m.is_lead = 1),
+               MAX(m.received_at::timestamptz), MAX(m.received_at::timestamptz), MIN(m.received_at::timestamptz)
+        FROM inbox_messages m LEFT JOIN instagram_accounts a ON a.workspace_id = m.workspace_id
+        WHERE m.sender_id <> '' GROUP BY m.workspace_id, {channel}, m.sender_id
+        ON CONFLICT DO NOTHING
+    """)
+    await conn.execute(f"""
+        INSERT INTO messages (workspace_id, conversation_id, direction, author, text, meta_id, status, sent_at)
+        SELECT m.workspace_id, c.id, part.direction, part.author, part.text, part.meta_id, part.status, m.received_at::timestamptz
+        FROM inbox_messages m
+        JOIN conversations c ON c.workspace_id = m.workspace_id AND c.customer_id = m.sender_id AND c.channel = {channel}
+        CROSS JOIN LATERAL (VALUES
+            (1, 'in', 'customer', m.text, regexp_replace(m.external_id, '^m:', ''), 'received'),
+            (2, 'out', 'ai', m.auto_reply, NULL, 'sent')) AS part(n, direction, author, text, meta_id, status)
+        WHERE part.n = 1 OR COALESCE(part.text, '') <> ''
+        ORDER BY m.id, part.n
+        ON CONFLICT DO NOTHING
     """)
 
 

@@ -1,4 +1,4 @@
-"""Tells whoever runs this DropOS that something needs their hands."""
+"""Tells whoever runs this nore.ge that something needs their hands."""
 
 import logging
 

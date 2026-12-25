@@ -12,7 +12,7 @@ the best answer for each field wins:
 
 Sites that answer a server with a captcha or a refusal (AliExpress, Temu,
 Trendyol, Etsy, eBay…) are reported as "blocked". Nothing here tries to get
-around those checks. For them there is the "Add to DropOS" browser button: it
+around those checks. For them there is the "Add to nore" browser button: it
 runs in the merchant's own browser on the page they are already looking at and
 sends a snapshot here (see clip_source / import_from_snapshot).
 
@@ -847,14 +847,14 @@ async def import_from_text(text, *, allow_private: bool = False, transport=None)
 
 
 async def import_from_snapshot(page: str, page_url: str, *, allow_private: bool = False, transport=None) -> Optional[dict]:
-    """Product from the snapshot sent by the 'Add to DropOS' browser button."""
+    """Product from the snapshot sent by the 'Add to nore' browser button."""
     async def fetcher(target: str) -> str:
         return (await fetch_page(target, timeout=8, accept="application/json,*/*;q=0.8",
                                  allow_private=allow_private, transport=transport))["html"]
     return await extract_product(page, page_url, fetcher, snapshot=True)
 
 
-# ══ Into the DropOS pipeline ═════════════════════════════════════════════════
+# ══ Into the nore.ge pipeline ═════════════════════════════════════════════════
 
 def source_id_for(url: str) -> str:
     """Stable id for a product page, so pasting the same link twice adds it once."""
@@ -867,7 +867,7 @@ def source_id_for(url: str) -> str:
 
 
 def to_dropos_product(product: dict, settings: dict, rates: dict, brand_id=None) -> dict:
-    """Shapes an imported product like a scraped one, so the rest of DropOS
+    """Shapes an imported product like a scraped one, so the rest of nore.ge
     (AI caption, review queue, posting) treats it the same way."""
     from filter_engine import pretty_price   # deferred: keeps this module importable on its own
     import fx
@@ -922,7 +922,7 @@ def to_dropos_product(product: dict, settings: dict, rates: dict, brand_id=None)
 # ══ The browser button ═══════════════════════════════════════════════════════
 # This JavaScript is what the bookmark runs. It is self-contained ES5: it reads
 # the page the merchant has open (meta tags, JSON-LD, headline, visible prices,
-# large photos) and posts that snapshot to DropOS in a new tab.
+# large photos) and posts that snapshot to nore.ge in a new tab.
 
 CLIP_SOURCE = r"""function clip(BASE, TOKEN) {
   var d = document;

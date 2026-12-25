@@ -1,5 +1,5 @@
 """
-Image editing utilities for DropOS.
+Image editing utilities for nore.ge.
 
 Currently supports:
  - remove_text(): Remove Chinese (or any) text overlays from product images

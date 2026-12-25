@@ -89,7 +89,7 @@ async function igSaveToken(btn) {
   btn.disabled = true;
   try {
     await api('/instagram/token', 'POST', { access_token: document.getElementById('s-ig-token').value, ig_user_id: document.getElementById('s-ig-user-id').value });
-    toast('Token saved', 'success'); renderSettings(currentTab);
+    toast('Token saved', 'success'); renderPage();
   } catch(e) {} finally { btn.disabled = false; }
 }
 
@@ -197,5 +197,5 @@ async function igPrivatePoll(btn) {
   } finally { if (btn) { btn.disabled = false; btn.textContent = 'Check messages now'; } }
 }
 async function igPrivateReset() {
-  try { await api('/instagram/private/reset', 'POST', {}); toast('Session cleared — log in again when ready', 'info'); renderSettings(currentTab); } catch(e) {}
+  try { await api('/instagram/private/reset', 'POST', {}); toast('Session cleared — log in again when ready', 'info'); renderPage(); } catch(e) {}
 }

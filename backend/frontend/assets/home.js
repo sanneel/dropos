@@ -1,4 +1,4 @@
-/* ═══ DropOS — Home: Autopilot control room ═══ */
+/* ═══ nore.ge — Home: Autopilot control room ═══ */
 
 const STAGE_ICON = { scan: 'st_scan', score: 'st_score', approve: 'st_approve', clean: 'st_clean', post: 'st_post', reply: 'st_reply' };
 const STAGE_SETTING = { scan: 'auto_scan_enabled', approve: 'auto_approve_enabled', clean: 'auto_clean_images', post: 'post_schedule_enabled' };

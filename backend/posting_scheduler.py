@@ -1,5 +1,5 @@
 """
-Peak-hour auto-posting scheduler for DropOS.
+Peak-hour auto-posting scheduler for nore.ge.
 
 Posts approved products to Instagram at optimal times for maximum reach.
 

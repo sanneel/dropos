@@ -1,4 +1,4 @@
-/* ═══ DropOS — AI assistant (chat over the pipeline) ═══ */
+/* ═══ nore.ge — AI assistant (chat over the pipeline) ═══ */
 
 // ── AI Chat Assistant ─────────────────────────────────────────────────────────
 
@@ -297,7 +297,7 @@ async function chatReconsider(ids) {
 
 function _chatAiStatusBanner(settingsData) {
   if (settingsData?.features?.ai) return `<span class="chat-ai-badge ready">● AI ready</span>`;
-  return `<span class="chat-ai-badge warn">AI is not set up on this DropOS</span>`;
+  return `<span class="chat-ai-badge warn">AI is not set up on this installation</span>`;
 }
 
 function _chatContextStrip(s) {

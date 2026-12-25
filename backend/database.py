@@ -98,7 +98,7 @@ class Database:
                 log.critical(
                     "FATAL: no database. Either set DATABASE_URL (any PostgreSQL, e.g. the "
                     "Supabase SESSION POOLER string) or install the embedded database with "
-                    "`pip install pgserver` — DropOS then runs a local Postgres in ./data/pg."
+                    "`pip install pgserver` — nore.ge then runs a local Postgres in ./data/pg."
                 )
                 sys.exit(1)
             os.environ["DATABASE_URL"] = db_url
@@ -1087,39 +1087,6 @@ class Database:
                 (SELECT id FROM activity_log WHERE workspace_id=:ws ORDER BY id DESC OFFSET $1 LIMIT 1), 0)
         """, keep)
 
-    # ── Inbox (comments / DMs captured by the webhook) ────────────────────────
-
-    async def inbox_add(self, external_id: str, kind: str, sender_id: str, sender_name: str, text: str,
-                        media_id: str = "", is_lead: bool = False, auto_reply: str = "") -> Optional[int]:
-        row = await self.fetchrow("""
-            INSERT INTO inbox_messages (external_id, kind, sender_id, sender_name, text, media_id, is_lead, auto_reply, received_at, workspace_id)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,:ws)
-            ON CONFLICT (workspace_id, external_id) DO NOTHING
-            RETURNING id
-        """, external_id, kind, sender_id, sender_name, (text or "")[:2000], media_id, 1 if is_lead else 0, auto_reply or "", _now())
-        return int(row["id"]) if row else None
-
-    async def inbox_list(self, only_open: bool = True, limit: int = 100) -> list:
-        sql = "SELECT * FROM inbox_messages WHERE workspace_id=:ws" + (" AND handled=0" if only_open else "") + " ORDER BY is_lead DESC, id DESC LIMIT $1"
-        rows = await self.fetch(sql, limit)
-        return [dict(r) for r in rows]
-
-    async def inbox_get(self, mid: int) -> Optional[dict]:
-        row = await self.fetchrow("SELECT * FROM inbox_messages WHERE workspace_id=:ws AND id=$1", mid)
-        return dict(row) if row else None
-
-    async def inbox_set_handled(self, mid: int, handled: bool = True) -> None:
-        await self.execute("UPDATE inbox_messages SET handled=$1 WHERE workspace_id=:ws AND id=$2", 1 if handled else 0, mid)
-
-    async def inbox_counts(self) -> dict:
-        row = await self.fetchrow("""
-            SELECT COUNT(*) FILTER (WHERE handled=0) AS open,
-                   COUNT(*) FILTER (WHERE handled=0 AND is_lead=1) AS leads,
-                   COUNT(*) AS total
-            FROM inbox_messages WHERE workspace_id=:ws
-        """)
-        return {k: int(row[k] or 0) for k in ("open", "leads", "total")} if row else {"open": 0, "leads": 0, "total": 0}
-
     # ── Autopilot helpers ─────────────────────────────────────────────────────
 
     async def count_posts_since(self, since: str) -> int:
@@ -1439,6 +1406,7 @@ async def init_db():
                 ("audience", "TEXT DEFAULT ''"),
                 ("instagram_url", "TEXT DEFAULT ''"),
                 ("instagram_media_id", "TEXT DEFAULT ''"),
+                ("in_stock", "BOOLEAN NOT NULL DEFAULT TRUE"),
                 # AI scoring v2 — written by worker.py, read by the review UI.
                 # These were missing from the schema, so every worker batch failed
                 # with "column composite_score does not exist" on a fresh DB.

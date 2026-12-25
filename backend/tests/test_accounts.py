@@ -120,3 +120,11 @@ def test_tokens_are_encrypted_at_rest_and_keys_can_rotate(shop, clean, monkeypat
     assert crypto.decrypt(secret) == "abc"
     monkeypatch.setenv("TOKEN_ENCRYPTION_KEY", new)
     assert crypto.decrypt(secret) == ""
+
+
+def test_a_shop_can_be_renamed_and_switched_to_georgian(shop):
+    shop.patch("/api/settings", json={"store_name": "  New name ", "language": "ka"})
+    settings = shop.get("/api/settings").json()
+    assert settings["store_name"] == "New name" and settings["language"] == "ka"
+    assert shop.get("/api/auth/me").json()["workspace"]["name"] == "New name"
+    assert shop.patch("/api/settings", json={"language": "xx"}).status_code == 422

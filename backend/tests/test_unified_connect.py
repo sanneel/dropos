@@ -199,9 +199,9 @@ def test_data_deletion_really_deletes_and_shows_a_page(two_shops, clean):
         shop.run(webhook_queue.store, {"object": "instagram", "entry": [{"id": ig}]})
     reply = clean.post("/api/instagram/oauth/data-deletion", data=signed("1")).json()
     assert reply["confirmation_code"].isalnum()
-    assert account(a) is None and a.get("/api/inbox?all=true").json()["items"] == []
+    assert account(a) is None and a.texts() == []
     assert "555" not in a.get("/api/activity").text
-    assert account(b)["status"] == "connected" and len(b.get("/api/inbox?all=true").json()["items"]) == 1
+    assert account(b)["status"] == "connected" and len(b.texts()) == 1
     assert queued(b) == 1
     page = clean.get(urlsplit(reply["url"]).path)
     assert page.status_code == 200 and "have been deleted" in page.text and reply["confirmation_code"] in page.text
@@ -232,14 +232,14 @@ def test_events_survive_a_crash_between_receiving_and_handling(shop, clean, monk
     clean.portal.call(db.system_execute, "UPDATE webhook_events SET next_try_at=now()")
     assert clean.portal.call(webhook_queue.drain, real) == 1
     assert queued(shop) == 0
-    assert [m["text"] for m in shop.get("/api/inbox?all=true").json()["items"]] == ["hello"]
+    assert shop.texts() == ["hello"]
 
 
 def test_the_same_message_twice_is_stored_once(shop, clean):
     shop.connect_instagram("1")
     for _ in range(3):
         deliver(clean, dm("1", "hello", mid="same"))
-    assert len(shop.get("/api/inbox?all=true").json()["items"]) == 1
+    assert shop.texts() == ["hello"]
 
 
 def test_one_delivery_may_carry_messages_for_several_shops(two_shops, clean):
@@ -249,5 +249,4 @@ def test_one_delivery_may_carry_messages_for_several_shops(two_shops, clean):
     both = dm("1", "for a", mid="x1")
     both["entry"] += dm("2", "for b", mid="x2")["entry"] + dm("3", "for nobody", mid="x3")["entry"]
     deliver(clean, both)
-    texts = [[m["text"] for m in s.get("/api/inbox?all=true").json()["items"]] for s in (a, b)]
-    assert texts == [["for a"], ["for b"]] and queued(a) == 0
+    assert [a.texts(), b.texts()] == [["for a"], ["for b"]] and queued(a) == 0

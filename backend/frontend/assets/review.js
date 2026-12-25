@@ -1,4 +1,4 @@
-/* ═══ DropOS — Review: what a human still has to decide ═══ */
+/* ═══ nore.ge — Review: what a human still has to decide ═══ */
 
 let queueVerdictFilter = 'all';
 let rejectedFilter = 'all';
@@ -16,7 +16,7 @@ async function renderReview(tab) {
        <button class="btn btn-sm" onclick="loadQueue()" title="Refresh">↻</button>`
     : `<button class="btn btn-sm" onclick="renderReview('${tab}')" title="Refresh">↻</button>`);
   const el = document.getElementById('content');
-  el.innerHTML = tabBar('review') + `<div id="review-body">${loadingState()}</div>`;
+  el.innerHTML = tabBar('review', { queue: stats.ENRICHED, textEdit: stats.TEXT_REMOVAL, rejected: stats.REJECTED }) + `<div id="review-body">${loadingState()}</div>`;
   await loadBrandsCache();
   if (tab === 'textEdit') return loadTextEdit();
   if (tab === 'rejected') return renderRejected();

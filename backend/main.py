@@ -1,24 +1,21 @@
 import asyncio
 import hmac
-import ipaddress
 import json
 import logging
 import os
 import secrets
 import sys
-import time
 import uuid as _uuid
 from contextlib import asynccontextmanager
-from typing import List, Optional
+from typing import List, Literal, Optional
 from urllib.parse import unquote, urlparse
 
 import asyncpg
-import httpx
 from fastapi import BackgroundTasks, Depends, FastAPI, Form, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pythonjsonlogger import jsonlogger
 from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
@@ -50,6 +47,7 @@ from config.paths import DATA_DIR, COLLAGE_DIR, CLEANED_DIR, data_path
 from image_editor import _convert_to_jpeg
 from services.cleaning import clean_product_image
 from collage import create_collage
+from services import public_images
 from services.images import upload_product_image
 from database import db, init_db
 from runner import process_scraped_products, run_pipeline
@@ -65,7 +63,6 @@ import keyword_lab
 import instagram
 import instagram_connect
 import instagram_private
-import instagram_replies
 import link_import
 import fx
 import sheets
@@ -73,9 +70,11 @@ import shop_settings
 import ai_assistant
 import decision_memory
 import preference_analyzer
+import reply_ai
 import webhook_queue
 import workspaces
 from routes import auth as auth_routes
+from routes import inbox as inbox_routes
 from routes import instagram as instagram_routes
 from routes import instagram_legacy
 from routes import public as public_routes
@@ -150,7 +149,7 @@ async def lifespan(app: FastAPI):
     global _db_ready
     problems = platform.startup_problems()
     if problems:
-        raise RuntimeError("DropOS cannot start in production: " + "; ".join(problems))
+        raise RuntimeError("nore.ge cannot start in production: " + "; ".join(problems))
     if ON_VERCEL:
         log.info("Running on Vercel, background workers and schedulers are disabled.")
         yield
@@ -199,6 +198,7 @@ async def _start_background() -> None:
     _start(run_worker_loop())
     _start(process_queued_items())
     _start(instagram_connect.check_loop())
+    _start(reply_ai.run_loop())
     _start(webhook_queue.run_loop(instagram_routes.handle_event))
 
     _scheduler = create_scheduler()
@@ -218,7 +218,7 @@ _is_production = platform.is_production()
 is_dev = not _is_production
 
 app = FastAPI(
-    title="DropOS",
+    title="nore.ge",
     lifespan=lifespan,
     docs_url="/docs" if is_dev else None,
     redoc_url="/redoc" if is_dev else None,
@@ -314,6 +314,7 @@ async def owner_only() -> None:
 app.include_router(auth_routes.router)
 app.include_router(instagram_routes.router)
 app.include_router(instagram_legacy.router)
+app.include_router(inbox_routes.router)
 app.include_router(public_routes.router)
 
 # ── Routes & Mounts ────────────────────────────────────────────────────────
@@ -350,7 +351,7 @@ async def root():
     for p in paths:
         if os.path.exists(p):
             return FileResponse(p)
-    return {"status": "DropOS Backoffice not found", "searched": paths, "docs": "/docs"}
+    return {"status": "nore.ge Backoffice not found", "searched": paths, "docs": "/docs"}
 
 
 @app.get("/shop")
@@ -494,6 +495,15 @@ class SettingsUpdate(BaseModel):
     auto_reject_pending_days: Optional[int] = None
     max_posts_per_day: Optional[int] = None
     lead_keywords: Optional[List[str]] = None
+    shop_delivery: Optional[str] = Field(None, max_length=1000)
+    shop_payment: Optional[str] = Field(None, max_length=1000)
+    shop_returns: Optional[str] = Field(None, max_length=1000)
+    shop_hours: Optional[str] = Field(None, max_length=1000)
+    shop_tone: Optional[str] = Field(None, max_length=300)
+    ai_reply_mode: Optional[Literal["suggest", "auto"]] = None
+    ai_disclosure: Optional[bool] = None
+    language: Optional[Literal["en", "ka"]] = None
+    show_advanced: Optional[bool] = None
 
 # ── Helper Functions ────────────────────────────────────────────────────────
 
@@ -701,7 +711,9 @@ async def get_settings():
         "ai": content_ai.content_ready(settings),
         "photo_cleaning": bool(settings.get("clipdrop_key")),
         "search": autopilot.has_scraper(settings),
+        "simulator": not _is_production,
     }
+    data["language"] = (await workspaces.get(current_workspace()))["language"]
     if is_owner_workspace():
         data["runtime"] = {
             "data_dir": str(DATA_DIR),
@@ -719,6 +731,12 @@ async def update_settings(body: SettingsUpdate):
     for key in ("ingest_api_token", "ig_private_password", "ig_session_id", "ig_proxy"):
         if key in data and data[key].strip() in ("", "••••••••"):
             data.pop(key)
+    name = data.pop("store_name", "").strip()[:80]
+    if name:
+        data["store_name"] = name
+    language = data.pop("language", None)
+    if name or language:
+        await workspaces.update(current_workspace(), name or None, language)
     await shop_settings.save(data)
 
     if _posting_scheduler and any(k in data for k in ("post_times", "post_timezone")):
@@ -771,56 +789,19 @@ async def update_product(product_id: int, body: ProductUpdate):
     await _backup_products_to_sheets()
     return {"ok": True, "product": updated}
 
-async def _is_private_ip(url_str: str) -> bool:
-    try:
-        hostname = urlparse(url_str).hostname
-        if not hostname: return True
-        loop = asyncio.get_running_loop()
-        addrs = await loop.getaddrinfo(hostname, None)
-        for addr in addrs:
-            ip = addr[4][0]
-            if ipaddress.ip_address(ip).is_private or ipaddress.ip_address(ip).is_loopback:
-                return True
-        return False
-    except Exception:
-        return True
-
-async def _fetch_public_image(src: str, timeout: int = 15) -> httpx.Response:
-    """GET an image URL, following at most 3 redirects and refusing any hop
-    that is not http(s) or resolves to a private/loopback address (SSRF guard)."""
-    url = src
-    async with httpx.AsyncClient(timeout=timeout, follow_redirects=False) as client:
-        for _ in range(4):
-            parsed = urlparse(url)
-            if parsed.scheme not in ("http", "https"):
-                raise HTTPException(400, "Only http(s) URLs are allowed")
-            if await _is_private_ip(url):
-                raise HTTPException(403, "Access to private IP addresses is forbidden")
-            r = await client.get(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://www.1688.com/"})
-            if r.status_code in (301, 302, 303, 307, 308) and r.headers.get("location"):
-                url = str(r.next_request.url) if r.next_request else r.headers["location"]
-                continue
-            return r
-    raise HTTPException(502, "Too many redirects")
-
-
 @app.get("/api/image")
-async def proxy_image(url: str):
-    src = unquote(url or "").strip()
+async def proxy_image(url: str, jpeg: bool = False):
+    """Supplier photos for the browser, and for Instagram, which only takes JPEG when publishing."""
     try:
-        r = await _fetch_public_image(src)
-        if r.status_code != 200: raise HTTPException(r.status_code, "Fetch failed")
-        content_type = r.headers.get("content-type", "").split(";")[0].strip()
-        if not content_type.startswith("image/"):
-            raise HTTPException(415, "URL does not point to an image")
-        img_bytes = r.content
-        if content_type not in ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"):
-            img_bytes, content_type = _convert_to_jpeg(img_bytes, content_type)
-        return Response(content=img_bytes, media_type=content_type, headers={"Cache-Control": "public, max-age=86400"})
+        data, kind = await public_images.fetch(unquote(url or "").strip())
+        if kind not in (("image/jpeg",) if jpeg else ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif")):
+            data, kind = _convert_to_jpeg(data, kind)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(502, f"Proxy failed: {e}")
+    except Exception as exc:
+        log.warning("Image proxy failed: %s", type(exc).__name__)
+        raise HTTPException(502, "The image could not be loaded")
+    return Response(content=data, media_type=kind, headers={"Cache-Control": "public, max-age=86400"})
 
 @app.post("/api/products/{product_id}/approve")
 async def approve_product(product_id: int):
@@ -925,7 +906,7 @@ async def rewrite_caption(product_id: int):
     p = await _get_product_or_404(product_id)
     settings = await _settings()
     if not content_ai.content_ready(settings):
-        raise HTTPException(400, "AI writing is not set up on this DropOS.")
+        raise HTTPException(400, "AI writing is not set up on this installation.")
     brand = await db.get_brand(p.get("brand_id")) if p.get("brand_id") else None
     result = await content_ai.generate_caption(p, settings, brand)
     if not result:
@@ -1283,7 +1264,7 @@ async def brand_keywords_generate(brand_id: int, body: GenerateBody):
         raise HTTPException(404, "Brand not found")
     settings = await _settings()
     if not content_ai.content_ready(settings):
-        raise HTTPException(400, "AI writing is not set up on this DropOS.")
+        raise HTTPException(400, "AI writing is not set up on this installation.")
     kws = await db.list_keywords(brand_id)
     perf = await db.keyword_performance(brand_id)
     fresh = await keyword_lab.generate(brand, kws, perf, settings, n=max(1, min(body.count, 25)))
@@ -1343,77 +1324,11 @@ async def activity_feed(limit: int = 60, kinds: Optional[str] = None, since: Opt
     return {"items": rows, "count": len(rows)}
 
 
-# ── Inbox ─────────────────────────────────────────────────────────────────────
-
-@app.get("/api/inbox")
-async def inbox_list(all: bool = False, limit: int = 100):
-    items = await db.inbox_list(only_open=not all, limit=max(1, min(limit, 500)))
-    return {"items": items, "counts": await db.inbox_counts()}
-
-
-@app.post("/api/inbox/{message_id}/handled")
-async def inbox_handled(message_id: int, handled: bool = True):
-    await db.inbox_set_handled(message_id, handled)
-    return {"ok": True}
-
-
-class InboxReply(BaseModel):
-    text: str
-
-@app.post("/api/inbox/{message_id}/reply")
-async def inbox_reply(message_id: int, body: InboxReply):
-    msg = await db.inbox_get(message_id)
-    if not msg:
-        raise HTTPException(404, "Message not found")
-    text = (body.text or "").strip()
-    if not text:
-        raise HTTPException(400, "Reply text is empty")
-    settings = await _settings()
-    if not autopilot.has_instagram(settings):
-        raise HTTPException(400, "Connect Instagram to send replies")
-    ext = str(msg.get("external_id") or "")
-    if ext.startswith("pc:"):
-        ok = await instagram_private.reply_comment(str(msg.get("media_id") or ""), text, settings, ext.removeprefix("pc:"))
-    elif ext.startswith("pm:"):
-        ok = await instagram_private.reply_dm(str(msg.get("media_id") or ""), text, settings)
-    else:
-        ok = await instagram_replies.send_reply(msg, text, settings)
-    if not ok:
-        raise HTTPException(502, "Instagram did not accept the reply — check token permissions")
-    await db.inbox_set_handled(message_id, True)
-    await activity.record("reply_sent", f"You replied to {msg.get('sender_name') or msg.get('sender_id')}: “{text[:60]}”")
-    return {"ok": True}
-
-
-class InboxTestMessage(BaseModel):
-    text: str
-    kind: str = "dm"
-    sender: str = "test_user"
-
-@app.post("/api/inbox/simulate")
-async def inbox_simulate(body: InboxTestMessage):
-    """Dev helper: feed a fake comment/DM through the same path as the webhook."""
-    if _is_production:
-        raise HTTPException(404, "Not found")
-    settings = await _settings()
-    payload = {"object": "instagram", "entry": [{"id": settings.get("instagram_user_id") or "me"}]}
-    if body.kind == "comment":
-        payload["entry"][0]["changes"] = [{"field": "comments", "value": {"id": f"sim{int(time.time()*1000)}", "text": body.text, "from": {"id": body.sender, "username": body.sender}}}]
-    else:
-        payload["entry"][0]["messaging"] = [{"sender": {"id": body.sender}, "recipient": {"id": "me"}, "message": {"mid": f"sim{int(time.time()*1000)}", "text": body.text}}]
-    stats = await instagram_replies.process_webhook(payload, settings, db)
-    return {"ok": True, "stats": stats}
-
-
 @app.get("/api/scheduler/status")
 async def scheduler_status():
     status = get_scheduler_status(_scheduler)
     status["posting"] = get_posting_scheduler_status(_posting_scheduler)
     return status
-
-@app.get("/api/instagram/reply-log")
-async def get_ig_reply_log(limit: int = 50):
-    return await db.get_comment_reply_log(limit)
 
 class AITestRequest(BaseModel):
     provider: str
@@ -1433,7 +1348,7 @@ async def trigger_scheduled_scan(bg: BackgroundTasks, brand_id: Optional[int] = 
     if settings.get("local_scraping_only"):
         raise HTTPException(409, "Server-side scraping is disabled (local scraping only). Upload from the local scraper instead.")
     if not (settings.get("cssbuy_username") and settings.get("cssbuy_password")):
-        raise HTTPException(400, "Product search is not set up on this DropOS.")
+        raise HTTPException(400, "Product search is not set up on this installation.")
     brand_id = brand_id or await db.default_brand_id()
     brand = await db.get_brand(brand_id) if brand_id else None
     if not brand:
@@ -1584,7 +1499,7 @@ async def import_link(request: Request, body: LinkImportBody):
 
 @app.get("/api/import/button")
 async def import_button(request: Request):
-    """The 'Add to DropOS' browser button for this installation (a bookmark)."""
+    """The 'Add to nore' browser button for this installation (a bookmark)."""
     token = str((await db.get_settings()).get("import_button_token") or "")
     if not token:
         token = secrets.token_urlsafe(24)
@@ -1601,7 +1516,7 @@ async def import_clip(request: Request, token: str = Form(""), url: str = Form("
     not by the login. Ends in the app, on the new product."""
     workspace_id = await _workspace_for_token("import_button_token", token)
     if not workspace_id:
-        raise HTTPException(403, "This button is no longer valid. Add it again from DropOS → Scans → Add by link.")
+        raise HTTPException(403, "This button is no longer valid. Add it again from nore.ge → Scans → Add by link.")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise HTTPException(400, "Bad page address")

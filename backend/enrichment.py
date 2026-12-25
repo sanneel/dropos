@@ -1,5 +1,5 @@
 """
-AI enrichment layer — DropOS.
+AI enrichment layer — nore.ge.
 
 Pipeline (in priority order):
   1. Gemini 2.5 Flash-Lite  (gemini_key set) — image + text analysis  ★ PRIMARY

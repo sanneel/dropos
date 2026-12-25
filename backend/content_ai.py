@@ -61,6 +61,11 @@ def content_ready(settings: dict) -> bool:
     return pick_provider(settings) is not None
 
 
+def reply_ready(settings: dict) -> bool:
+    """Customer replies run on Gemini with Groq behind it, see reply_ai.py."""
+    return bool(_key(settings, "gemini") or _key(settings, "groq"))
+
+
 def provider_label(settings: dict) -> str:
     p = pick_provider(settings)
     if not p:
@@ -164,17 +169,18 @@ async def _openai_json(system: str, prompt: str, settings: dict, max_tokens: int
                 },
             )
         if resp.status_code != 200:
-            log.warning("OpenAI API %d: %s", resp.status_code, resp.text[:200])
+            log.warning("OpenAI content call failed with status %d", resp.status_code)
             return None
         return _parse_json(resp.json()["choices"][0]["message"]["content"])
     except Exception as exc:
-        log.warning("OpenAI content call failed: %s", exc)
+        log.warning("OpenAI content call failed: %s", type(exc).__name__)
         return None
 
 
 # ── Gemini (text-only, same key as the scorer) ───────────────────────────────
 
-async def _gemini_json(system: str, prompt: str, settings: dict, max_tokens: int) -> Any:
+async def _gemini_json(system: str, prompt: str, settings: dict, max_tokens: int,
+                       temperature: float = 0.7, schema: Optional[dict] = None) -> Any:
     api_key = _key(settings, "gemini")
     from enrichment import _gemini_model
     model = _gemini_model(settings)
@@ -186,21 +192,22 @@ async def _gemini_json(system: str, prompt: str, settings: dict, max_tokens: int
                 json={
                     "system_instruction": {"parts": [{"text": system}]},
                     "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"response_mime_type": "application/json", "max_output_tokens": max_tokens, "temperature": 0.7},
+                    "generationConfig": {"response_mime_type": "application/json", "max_output_tokens": max_tokens,
+                                         "temperature": temperature, **({"response_schema": schema} if schema else {})},
                 },
             )
         if resp.status_code != 200:
-            log.warning("Gemini content call %d: %s", resp.status_code, resp.text[:200])
+            log.warning("Gemini content call failed with status %d", resp.status_code)
             return None
         return _parse_json(resp.json()["candidates"][0]["content"]["parts"][0]["text"])
     except Exception as exc:
-        log.warning("Gemini content call failed: %s", exc)
+        log.warning("Gemini content call failed: %s", type(exc).__name__)
         return None
 
 
 # ── Groq ──────────────────────────────────────────────────────────────────────
 
-async def _groq_json(system: str, prompt: str, settings: dict, max_tokens: int) -> Any:
+async def _groq_json(system: str, prompt: str, settings: dict, max_tokens: int, temperature: float = 0.7) -> Any:
     api_key = _key(settings, "groq")
     try:
         async with httpx.AsyncClient(timeout=45) as client:
@@ -214,15 +221,16 @@ async def _groq_json(system: str, prompt: str, settings: dict, max_tokens: int) 
                         {"role": "user", "content": prompt},
                     ],
                     "max_tokens": max_tokens,
+                    "temperature": temperature,
                     "response_format": {"type": "json_object"},
                 },
             )
         if resp.status_code != 200:
-            log.warning("Groq content call %d: %s", resp.status_code, resp.text[:200])
+            log.warning("Groq content call failed with status %d", resp.status_code)
             return None
         return _parse_json(resp.json()["choices"][0]["message"]["content"])
     except Exception as exc:
-        log.warning("Groq content call failed: %s", exc)
+        log.warning("Groq content call failed: %s", type(exc).__name__)
         return None
 
 

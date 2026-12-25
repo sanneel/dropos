@@ -1,5 +1,5 @@
 """
-AI Chat Assistant for DropOS backoffice.
+AI Chat Assistant for nore.ge backoffice.
 
 Lets the store owner chat with the AI to:
 - Browse, review and edit products in any stage (pending/approved/posted/rejected)
@@ -19,7 +19,7 @@ from config.runtime import get_config
 
 log = logging.getLogger(__name__)
 
-_SYSTEM = """You are the operations assistant for DropOS — a couple gift Instagram shop called "წყვილი" (Couple), rebranded as CUTE COUPLE GIFTS.
+_SYSTEM = """You are the operations assistant for nore.ge — a couple gift Instagram shop called "წყვილი" (Couple), rebranded as CUTE COUPLE GIFTS.
 
 The shop sells couple gifts that carry history, emotion, and love: matching accessories, personalised items, romantic keepsakes, couple jewellery, stationery, home decor, phone cases, and any gift that means something between two people.
 

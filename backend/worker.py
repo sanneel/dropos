@@ -1,5 +1,5 @@
 """
-Worker Service (DropOS)
+Worker Service (nore.ge)
 ----------------------
 Handles the background processing pipeline for products.
 

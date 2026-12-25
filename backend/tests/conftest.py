@@ -1,6 +1,7 @@
 """Test setup: backend/ on the import path, a throwaway data directory and a
 throwaway PostgreSQL. Set TEST_DATABASE_URL to use your own server (its data is
 erased), otherwise the bundled pgserver package starts one."""
+import asyncio
 import os
 import sys
 import tempfile
@@ -24,10 +25,24 @@ os.environ["DROPOS_BACKGROUND"] = "0"
 META_SECRET = "meta-app-secret"
 
 
+async def _own_database(url: str, worker: str) -> str:
+    """With pytest -n each worker gets a database next to the given one."""
+    import asyncpg
+    conn = await asyncpg.connect(url)
+    try:
+        name = f"{url.rsplit('/', 1)[1].split('?')[0]}_{worker}"
+        if not await conn.fetchval("SELECT 1 FROM pg_database WHERE datname=$1", name):
+            await conn.execute(f'CREATE DATABASE "{name}"')
+    finally:
+        await conn.close()
+    return f"{url.rsplit('/', 1)[0]}/{name}"
+
+
 def _database_url() -> str:
     url = os.getenv("TEST_DATABASE_URL")
     if url:
-        return url
+        worker = os.getenv("PYTEST_XDIST_WORKER")
+        return asyncio.run(_own_database(url, worker)) if worker else url
     try:
         import pgserver
     except ImportError:
@@ -92,6 +107,15 @@ class Shop:
             with use_workspace(self.id):
                 return await func(*args, **kwargs)
         return self.server.portal.call(go)
+
+    def chats(self, show="all"):
+        return self.get(f"/api/inbox/conversations?show={show}").json()["items"]
+
+    def chat(self, index=0):
+        return self.get(f"/api/inbox/conversations/{self.chats()[index]['id']}").json()
+
+    def texts(self):
+        return [m["text"] for c in self.chats() for m in self.get(f"/api/inbox/conversations/{c['id']}").json()["messages"]]
 
     def add_product(self, **fields):
         from database import db

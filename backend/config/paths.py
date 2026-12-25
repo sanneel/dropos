@@ -1,7 +1,7 @@
 """
 Filesystem locations for self-hosted runs.
 
-Everything DropOS writes at runtime (embedded Postgres cluster, generated JWT
+Everything nore.ge writes at runtime (embedded Postgres cluster, generated JWT
 secret, collages, cleaned images, scraper debug shots, CSSBuy session) lives
 under one data directory so a local install is a single folder you can back up
 or delete.

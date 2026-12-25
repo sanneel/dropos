@@ -1,4 +1,4 @@
-/* ═══ DropOS — Brands: markets, each with its own persona and learning keyword pool ═══ */
+/* ═══ nore.ge — Brands: markets, each with its own persona and learning keyword pool ═══ */
 
 let _brands = [];
 let _brandDetailId = null;

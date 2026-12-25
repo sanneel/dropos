@@ -52,7 +52,15 @@ DEFAULTS = {
     "max_posts_per_day": 2,
     "lead_keywords": ["order", "buy", "price", "how much", "want", "ship", "delivery",
                       "ფასი", "შეკვეთა", "მინდა", "რა ღირს", "ვიყიდი", "მიწოდება"],
+    "shop_delivery": "",
+    "shop_payment": "",
+    "shop_returns": "",
+    "shop_hours": "",
+    "shop_tone": "",
+    "ai_reply_mode": "suggest",
+    "ai_disclosure": True,
     "advanced_mode": False,
+    "show_advanced": False,
 }
 
 LEGACY_DEFAULTS = {

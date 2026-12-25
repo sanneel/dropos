@@ -64,11 +64,18 @@ def test_nothing_is_lost_and_a_second_run_changes_nothing(old_database):
         assert member["password_hash"] == await conn.fetchval("SELECT password_hash FROM admin_users")
         assert len({r["name"].lower() for r in await conn.fetch("SELECT name FROM brands")}) == before["brands"]
 
+        chats = {r["customer_id"]: r for r in await conn.fetch("SELECT * FROM conversations")}
+        assert chats["cust-1"]["channel"] == "dm" and chats["cust-1"]["is_lead"] and chats["cust-1"]["ig_user_id"] == "178410"
+        assert chats["cust-2"]["channel"] == "comment" and chats["cust-2"]["username"] == "gio"
+        moved = await conn.fetch("SELECT text, meta_id FROM messages WHERE conversation_id=$1 ORDER BY id", chats["cust-1"]["id"])
+        assert [tuple(m) for m in moved] == [("is it still available", "1"), ("hello?", "2")]
+
         await conn.execute("UPDATE workspace_settings SET value='New name' WHERE key='store_name'")
         await conn.execute("DELETE FROM workspace_settings WHERE key='niche'")
         await migrations.run(conn)
         assert await conn.fetchval("SELECT value FROM workspace_settings WHERE key='store_name'") == "New name"
         assert not await conn.fetchval("SELECT 1 FROM workspace_settings WHERE key='niche'")
+        assert await conn.fetchval("SELECT COUNT(*) FROM messages") == before["inbox_messages"]
         assert await counts(conn) == before and await conn.fetchval("SELECT COUNT(*) FROM users") == 1
     old_database(go)
 

@@ -13,11 +13,11 @@ from fastapi.responses import JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel
 
 import activity
+import conversations
 import instagram_accounts
 import instagram_connect
 import instagram_replies
 import privacy
-import shop_settings
 import webhook_queue
 from config import platform
 from database import db
@@ -43,7 +43,7 @@ def request_base(request: Request) -> str:
 async def oauth_start(request: Request):
     """Returns the address the Connect button should open."""
     if not instagram_connect.provider().configured():
-        raise HTTPException(409, "Instagram is not set up on this DropOS yet.")
+        raise HTTPException(409, "Instagram is not set up on this installation yet.")
     redirect = instagram_connect.redirect_uri(request_base(request))
     # The state travels to Meta and back; the cookie stays in this browser.
     # Both must match on return, so nobody else can finish this connection.
@@ -135,7 +135,7 @@ async def _signed_workspace(signed_request: str) -> Optional[int]:
 
 @router.post("/oauth/deauthorize")
 async def oauth_deauthorize(bg: BackgroundTasks, signed_request: str = Form("")):
-    """Meta calls this when the owner removes DropOS in their Meta or Instagram settings."""
+    """Meta calls this when the owner removes nore.ge in their Meta or Instagram settings."""
     workspace_id = await _signed_workspace(signed_request)
     if workspace_id:
         with use_workspace(workspace_id):
@@ -180,7 +180,9 @@ async def webhook_receive(request: Request, bg: BackgroundTasks):
 
 
 async def handle_event(entry: dict) -> None:
-    await instagram_replies.process_webhook({"object": "instagram", "entry": [entry]}, await shop_settings.load(), db)
+    await conversations.ingest(entry)
+    if platform.comments_enabled():
+        await instagram_replies.process_comments(entry)
 
 
 @router.get("/reply-log")

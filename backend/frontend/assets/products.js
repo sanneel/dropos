@@ -1,4 +1,4 @@
-/* ═══ DropOS — product card, selection, batch actions, detail drawer (shared by Review & Posts) ═══ */
+/* ═══ nore.ge — product card, selection, batch actions, detail drawer (shared by Review & Posts) ═══ */
 
 // ── Product card ───────────────────────────────────────────────────────────
 const VERDICT_CFG = {

@@ -1,5 +1,5 @@
 """
-Shared enumerations for the DropOS Operations Engine.
+Shared enumerations for the nore.ge Operations Engine.
 
 Kept in a standalone module so neither `main.py` nor `worker.py` need to
 import from each other, which would create a circular import and crash Python

@@ -1,4 +1,4 @@
-/* ═══ DropOS — Scans: start a scan, see where every product dropped out ═══ */
+/* ═══ nore.ge — Scans: start a scan, see where every product dropped out ═══ */
 
 async function renderScans(tab) {
   setTitle('Scans', tab === 'history' ? 'where each scraped product dropped out' : tab === 'link' ? 'add any product by pasting its link' : 'find new products on 1688 / Taobao');
@@ -13,10 +13,10 @@ async function renderScans(tab) {
 // ── Add by link ─────────────────────────────────────────────────────────────
 // Paste a product page link (or the text a shopping app shares) → the product
 // lands in Review with photos, name and cost. Sites that refuse to be read by
-// link are covered by the "Add to DropOS" browser button on the right.
+// link are covered by the "Add to nore" browser button on the right.
 const LINK_REASONS = {
   no_url: 'No link found in that text. Paste the address of the product page.',
-  blocked: 'This site refuses to be read by link. Open the product in your browser and press the “Add to DropOS” button (set it up under “One button on any shop page”) — it works on these sites too.',
+  blocked: 'This site refuses to be read by link. Open the product in your browser and press the “Add to nore” button (set it up under “One button on any shop page”) — it works on these sites too.',
   not_product: 'The page opened, but no single product was found on it. Check that the link goes to one product, not a category or search page.',
   fetch_failed: 'The page could not be opened. Check the link and try again.',
   unsafe: 'That address cannot be opened.',
@@ -40,7 +40,7 @@ async function renderScanLink() {
     <div class="two">
       <div class="card">
         <div class="card-title">Add a product by link</div>
-        <div class="help" style="margin:-6px 0 12px">Paste the product page address, or the whole text a shopping app shares. DropOS pulls in the photos, name and price, converts the cost to ₾ and puts the product in Review.</div>
+        <div class="help" style="margin:-6px 0 12px">Paste the product page address, or the whole text a shopping app shares. nore.ge pulls in the photos, name and price, converts the cost to ₾ and puts the product in Review.</div>
         ${brandSel}
         <div class="form-group">
           <label for="link-input">Product link</label>
@@ -153,7 +153,7 @@ async function loadClipButton() {
   box.innerHTML = '';
   const a = document.createElement('a');
   a.className = 'btn btn-amber';
-  a.textContent = 'Add to DropOS';
+  a.textContent = 'Add to nore';
   a.setAttribute('href', res.href);
   a.style.cursor = 'grab';
   a.title = 'Drag me to the bookmarks bar';
@@ -161,7 +161,7 @@ async function loadClipButton() {
   box.appendChild(a);
   if (/\/\/(localhost|127\.0\.0\.1)(:|\/|$)/.test(res.base || '')) {
     const tip = document.getElementById('clip-tip');
-    if (tip) tip.insertAdjacentHTML('beforeend', ` This button sends products to <span class="mono">${escHtml(res.base)}</span>, so it works in the browser on this computer while DropOS is running.`);
+    if (tip) tip.insertAdjacentHTML('beforeend', ` This button sends products to <span class="mono">${escHtml(res.base)}</span>, so it works in the browser on this computer while nore.ge is running.`);
   }
 }
 
@@ -203,7 +203,7 @@ function renderScanContent() {
     ? `<div class="form-group"><label>Brand</label><select id="scan-brand" onchange="switchScanBrand(this.value)">${brandsCache.map(b => `<option value="${b.id}" ${b.id === scanBrandId ? 'selected' : ''}>${escHtml(b.name)}</option>`).join('')}</select></div>`
     : '';
   host.innerHTML = `
-    ${noCreds && !localOnly ? `<div class="hint warn">Product search is not set up on this DropOS. You can still add products by link.</div>` : ''}
+    ${noCreds && !localOnly ? `<div class="hint warn">Product search is not set up on this installation. You can still add products by link.</div>` : ''}
     ${autopilotData?.enabled && settingsData.auto_scan_enabled !== false ? `<div class="hint ok">Autopilot scans these saved keywords every ${settingsData.scan_interval_hours || 12}h. You can still start one now.</div>` : ''}
     `+`
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">

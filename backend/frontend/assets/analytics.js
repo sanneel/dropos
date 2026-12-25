@@ -1,4 +1,4 @@
-/* ═══ DropOS — Analytics ═══ */
+/* ═══ nore.ge — Analytics ═══ */
 
 // ── Analytics sub-tabs ────────────────────────────────────────────────────────
 

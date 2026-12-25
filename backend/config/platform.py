@@ -1,4 +1,4 @@
-"""Settings of the DropOS installation itself. They come from the environment only
+"""Settings of the nore.ge installation itself. They come from the environment only
 and no API returns them. What a shop can change lives in workspace_settings."""
 
 import os

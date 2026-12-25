@@ -105,10 +105,17 @@ def test_a_message_reaches_only_the_shop_it_was_sent_to(two_shops, clean):
     a.connect_instagram("1784100")
     b.connect_instagram("1784200")
     assert deliver(clean, dm("1784200", "do you have lamps")).status_code == 200
-    assert a.get("/api/inbox?all=true").json()["items"] == []
-    items = b.get("/api/inbox?all=true").json()["items"]
-    assert [i["text"] for i in items] == ["do you have lamps"]
-    assert a.post(f"/api/inbox/{items[0]['id']}/reply", json={"text": "hi"}).status_code == 404
+    assert a.texts() == [] and b.texts() == ["do you have lamps"]
+    conv = b.get("/api/inbox/conversations").json()["items"][0]["id"]
+    message = b.get(f"/api/inbox/conversations/{conv}").json()["messages"][0]["id"]
+    path = f"/api/inbox/conversations/{conv}"
+    calls = [a.get(path), a.patch(path, json={"status": "done"}), a.delete(path), a.delete(f"{path}/draft"),
+             a.post(f"{path}/send", json={"text": "hi"}), a.post(f"{path}/draft/send"),
+             a.post(f"{path}/product", json={"product_id": 1}), a._call("PUT", f"{path}/order", json={"name": "x"}),
+             a.get(f"/api/inbox/messages/{message}/attachments/0")]
+    assert [c.status_code for c in calls] == [404] * len(calls)
+    foreign = a.add_product(stage="LIVE")
+    assert b.post(f"{path}/product", json={"product_id": foreign}).status_code == 404
 
 
 def test_unknown_accounts_and_bad_signatures_are_dropped(two_shops, clean):
@@ -117,7 +124,7 @@ def test_unknown_accounts_and_bad_signatures_are_dropped(two_shops, clean):
     assert deliver(clean, dm("9999", "hello")).status_code == 200
     assert deliver(clean, dm("1784100", "forged"), secret="guess").status_code == 403
     assert deliver(clean, dm("1784100", "unsigned"), header="").status_code == 403
-    assert a.get("/api/inbox?all=true").json()["items"] == b.get("/api/inbox?all=true").json()["items"] == []
+    assert a.texts() == b.texts() == []
 
 
 def test_without_a_secret_no_webhook_is_accepted(clean, monkeypatch):
@@ -193,7 +200,8 @@ def test_every_table_with_shop_data_is_guarded_and_erased(clean):
     assert {r["table_name"] for r in rows} == set(migrations.TENANT_TABLES)
 
 
-CROSS_SHOP = ("{where}", "WHERE ig_user_id=$1", "WHERE login_type=$1", "UPDATE webhook_events SET attempts", "FROM webhook_events WHERE", "WHERE expires_at < now()")   # built from parts, or meant to find the shop
+CROSS_SHOP = ("{where}", "WHERE ig_user_id=$1", "WHERE login_type=$1", "UPDATE webhook_events SET attempts", "FROM webhook_events WHERE", "UPDATE conversations SET ai_locked_until = now()", "UPDATE conversations SET status='needs_you', reason='send_failed' WHERE id",
+              "WHERE status='sending' AND sent_at <", "FROM messages m\n            WHERE m.conversation_id = c.id", "WHERE expires_at < now()")   # built from parts, or meant to find the shop
 
 
 def test_every_query_in_the_code_names_the_shop():
