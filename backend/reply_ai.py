@@ -15,11 +15,11 @@ from datetime import timedelta
 from typing import Optional
 
 import activity
+import ai_usage
 import content_ai
 import conversations
 import messaging
 import shop_settings
-from config.platform import env
 from database import db
 from instagram_replies import match_rule
 from tenancy import use_workspace
@@ -259,15 +259,6 @@ def _with_disclosure(reply: dict, history: list[dict], settings: dict) -> str:
     return f"{_DISCLOSURE.get(reply['language'], _DISCLOSURE['en'])}\n{reply['reply']}"
 
 
-async def _within_daily_limit() -> bool:
-    limit = int(env("AI_REPLIES_PER_DAY", "300"))
-    return bool(await db.fetchval("""
-        INSERT INTO ai_usage (workspace_id, day, replies) VALUES (:ws, CURRENT_DATE, 1)
-        ON CONFLICT (workspace_id, day) DO UPDATE SET replies = ai_usage.replies + 1 WHERE ai_usage.replies < $1
-        RETURNING replies
-    """, limit))
-
-
 async def _newest(conversation_id: int) -> int:
     return await db.fetchval("""SELECT MAX(id) FROM messages WHERE workspace_id=:ws AND conversation_id=$1
                                 AND status <> 'draft'""", conversation_id) or 0
@@ -309,7 +300,7 @@ async def answer(conversation_id: int) -> str:
             return await _send(conv, rule["reply"])
     if not content_ai.reply_ready(settings):
         return await hand_over("no_ai")
-    if not await _within_daily_limit():
+    if not await ai_usage.spend("replies"):
         return await hand_over("limit")
 
     linked = [m["product_id"] for m in history if m["product_id"]]

@@ -24,7 +24,7 @@ def test_every_text_has_both_languages():
     assert used - set(known) == set()
     assert [k for k, (en, ka) in known.items() if set(re.findall(r"\{\w+\}", en)) != set(re.findall(r"\{\w+\}", ka))] == []
     prefixes = tuple(re.findall(r"`([\w.]+\.)\$\{", source))
-    assert [k for k in known if k not in used and not k.startswith(prefixes) and f"'{k}'" not in source and not k.startswith(("server.", "shop_", "cook.source"))] == []
+    assert [k for k in known if k not in used and not k.startswith(prefixes) and f"'{k}'" not in source and not k.startswith(("server.", "shop_", "cook.tab."))] == []
 
 
 def test_errors_a_shop_can_see_are_translated():

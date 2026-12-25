@@ -117,6 +117,13 @@ class PostResult:
     post_url: Optional[str] = None
     media_id: Optional[str] = None
     error: Optional[str] = None
+    code: str = "refused"  # why it failed: refused | reconnect | no_photo | unknown
+
+
+class GraphError(RuntimeError):
+    def __init__(self, error: dict):
+        super().__init__(error.get("message") or str(error))
+        self.code = error.get("code")
 
 
 # ── Core API calls ─────────────────────────────────────────────────────────────
@@ -143,7 +150,7 @@ async def _create_container(
         err = body["error"]
         log.error("Instagram container error: code=%s subcode=%s msg=%s",
                   err.get("code"), err.get("error_subcode"), err.get("message"))
-        raise RuntimeError(err.get("message", str(err)))
+        raise GraphError(err)
     return body["id"]
 
 
@@ -194,7 +201,7 @@ async def _create_carousel_album(
     )
     body = resp.json()
     if "error" in body:
-        raise RuntimeError(body["error"].get("message", str(body["error"])))
+        raise GraphError(body["error"])
     return body["id"]
 
 
@@ -215,7 +222,7 @@ async def _publish_container(
     )
     body = resp.json()
     if "error" in body:
-        raise RuntimeError(body["error"].get("message", str(body["error"])))
+        raise GraphError(body["error"])
     return body["id"]
 
 
@@ -247,7 +254,7 @@ async def _wait_until_container_ready(
         )
         body = resp.json()
         if "error" in body:
-            raise RuntimeError(body["error"].get("message", str(body["error"])))
+            raise GraphError(body["error"])
         status = str(body.get("status_code") or "").upper()
         if status in {"FINISHED", "PUBLISHED"}:
             return
@@ -303,7 +310,7 @@ async def post_product(product: dict, settings: dict) -> PostResult:
 
     if not image_urls:
         return PostResult(product_id=pid, status="error",
-                          error="The photo is not reachable from the internet")
+                          error="The photo is not reachable from the internet", code="no_photo")
 
     try:
         async with meta_client(30) as client:
@@ -358,7 +365,8 @@ async def post_product(product: dict, settings: dict) -> PostResult:
 
     except Exception as exc:
         log.error("Instagram post failed for product %s: %s", pid, exc)
-        return PostResult(product_id=pid, status="error", error=str(exc))
+        code = "unknown" if isinstance(exc, httpx.HTTPError) else "reconnect" if getattr(exc, "code", None) == 190 else "refused"
+        return PostResult(product_id=pid, status="error", error=str(exc) or type(exc).__name__, code=code)
 
 
 async def reply_to_comment(comment_id: str, message: str, settings: dict) -> bool:

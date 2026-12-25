@@ -61,6 +61,7 @@ DEFAULTS = {
     "ai_disclosure": True,
     "advanced_mode": False,
     "show_advanced": False,
+    "welcome_done": False,
 }
 
 LEGACY_DEFAULTS = {

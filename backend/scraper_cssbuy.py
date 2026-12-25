@@ -44,6 +44,14 @@ _SEL_CAPTCHA_IN  = "#code"
 _SEL_RECAPTCHA   = ".g-recaptcha"
 _SEL_SUBMIT      = "p#login"
 
+class SearchFailed(Exception):
+    """The search did not run, which is not the same as finding nothing."""
+
+
+class SessionExpired(SearchFailed):
+    """CSSBuy wants a new login."""
+
+
 Source = Literal["1688", "taobao", "both"]
 
 
@@ -134,11 +142,12 @@ async def scrape(
 
         except Exception as e:
             log.error("CSSBuy scrape error: %s", e)
+            failure = e if isinstance(e, SearchFailed) else SearchFailed(str(e))
             try:
                 await _save_search_debug(page, "scrape", "scrape_error", [])
             except Exception as exc:
                 log.debug("CSSBuy: scrape error screenshot failed: %s", exc)
-            return []
+            raise failure
         finally:
             await browser.close()
 
@@ -633,7 +642,7 @@ async def _login(page, username: str, password: str, captcha_key: str) -> None:
             "!window.location.href.includes('/login')", timeout=timeout_ms
         )
     except Exception:
-        raise RuntimeError(f"CSSBuy login failed — still on {page.url}")
+        raise SessionExpired(f"CSSBuy login failed — still on {page.url}")
 
 
 async def _solve_image_captcha(page, img_element, captcha_key: str) -> Optional[str]:

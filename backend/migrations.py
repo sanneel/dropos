@@ -21,7 +21,7 @@ _ORIGINAL_TABLES = (
 )
 # Deleting a workspace empties all of these. The guard in database.py covers them too.
 TENANT_TABLES = _ORIGINAL_TABLES + ("workspace_settings", "instagram_accounts", "instagram_pending", "webhook_events",
-                                   "conversations", "messages", "order_cards", "ai_usage")
+                                   "conversations", "messages", "order_cards", "ai_usage", "posts")
 
 _UNIQUE_PER_WORKSPACE = (
     ("products", "source_id"),
@@ -44,12 +44,15 @@ async def run(conn) -> None:
     await _accounts_schema(conn)
     await _meta_schema(conn)
     await _inbox_schema(conn)
+    await _cook_schema(conn)
     await _scope_tables(conn)
     await _unique_per_workspace(conn)
     if await _once(conn, "move_single_shop_to_workspace_1"):
         await _move_single_shop(conn)
     if await _once(conn, "inbox_messages_to_conversations"):
         await _move_inbox(conn)
+    if await _once(conn, "posted_products_to_posts"):
+        await _move_posts(conn)
     await _admin_from_env(conn)
 
 
@@ -193,6 +196,44 @@ async def _inbox_schema(conn) -> None:
             replies      INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (workspace_id, day)
         );
+    """)
+
+
+async def _cook_schema(conn) -> None:
+    await conn.execute("""
+        ALTER TABLE products ADD COLUMN IF NOT EXISTS instagram_url TEXT DEFAULT '';
+        ALTER TABLE products ADD COLUMN IF NOT EXISTS instagram_media_id TEXT DEFAULT '';
+        ALTER TABLE jobs ADD COLUMN IF NOT EXISTS kind TEXT NOT NULL DEFAULT '';
+        ALTER TABLE ai_usage ADD COLUMN IF NOT EXISTS tasks INTEGER NOT NULL DEFAULT 0;
+        CREATE TABLE IF NOT EXISTS posts (
+            id           BIGSERIAL PRIMARY KEY,
+            workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            product_id   INTEGER REFERENCES products(id) ON DELETE SET NULL,
+            title        TEXT NOT NULL DEFAULT '',
+            caption      TEXT NOT NULL DEFAULT '',
+            images       TEXT NOT NULL DEFAULT '[]',
+            status       TEXT NOT NULL DEFAULT 'scheduled' CHECK (status IN ('scheduled', 'posting', 'posted', 'failed')),
+            scheduled_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+            posted_at    TIMESTAMPTZ,
+            url          TEXT NOT NULL DEFAULT '',
+            media_id     TEXT NOT NULL DEFAULT '',
+            error        TEXT NOT NULL DEFAULT '',
+            detail       TEXT NOT NULL DEFAULT '',
+            created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS idx_posts_shop ON posts(workspace_id, id DESC);
+        CREATE INDEX IF NOT EXISTS idx_posts_due ON posts(scheduled_at) WHERE status = 'scheduled';
+    """)
+
+
+async def _move_posts(conn) -> None:
+    """What was posted before posts had their own table."""
+    await conn.execute("""
+        INSERT INTO posts (workspace_id, product_id, title, caption, images, status, scheduled_at, posted_at, url, media_id)
+        SELECT workspace_id, id, COALESCE(NULLIF(product_name, ''), title_translated, title, ''), COALESCE(caption, ''),
+               COALESCE(NULLIF(images_json, ''), '[]'), 'posted', COALESCE(NULLIF(posted_at, '')::timestamptz, now()),
+               COALESCE(NULLIF(posted_at, '')::timestamptz, now()), instagram_url, COALESCE(instagram_media_id, '')
+        FROM products WHERE stage='LIVE' AND COALESCE(instagram_url, '') <> '' ORDER BY id
     """)
 
 

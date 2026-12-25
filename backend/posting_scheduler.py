@@ -32,6 +32,7 @@ def create_posting_scheduler() -> AsyncIOScheduler:
     import autopilot
     import content_ai
     import instagram
+    import publishing
     import shop_settings
     import workspaces
     from models import ProductStage
@@ -79,9 +80,9 @@ def create_posting_scheduler() -> AsyncIOScheduler:
             if remaining <= 0:
                 log.info("Peak-post: daily cap reached (%d/%d)", already, max_per_day)
                 return
-            products = await db.get_products(
-                stage=ProductStage.REVIEWED.value, limit=min(posts_per_slot, remaining), sort="score"
-            )
+            planned = await publishing.waiting()
+            products = [p for p in await db.get_products(stage=ProductStage.REVIEWED.value, limit=200, sort="score")
+                        if p["id"] not in planned][:min(posts_per_slot, remaining)]
 
             if not products:
                 log.info("Peak-post: no approved products in queue")
@@ -99,6 +100,7 @@ def create_posting_scheduler() -> AsyncIOScheduler:
                     await db.log_post(pid)
                     if result.post_url:
                         await db.update_product_fields(pid, {"instagram_url": result.post_url, "instagram_media_id": result.media_id or ""})
+                        await publishing.remember(product, result.post_url, result.media_id)
                     log.info(
                         "Peak-post ✓ product_id=%d status=%s", pid, result.status
                     )

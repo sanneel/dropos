@@ -75,14 +75,18 @@ async def scrape_and_upload_keyword(args, keyword: str, idx: int, total: int) ->
     """Scrape one keyword, upload immediately in chunks. Returns products uploaded."""
     log.info("[%d/%d] Scraping: %r", idx, total, keyword)
 
-    products = await scraper_cssbuy.scrape(
-        [keyword],
-        args.max_per_keyword,
-        username=args.username,
-        password=args.password,
-        captcha_key=args.captcha_key,
-        source=args.source,
-    )
+    try:
+        products = await scraper_cssbuy.scrape(
+            [keyword],
+            args.max_per_keyword,
+            username=args.username,
+            password=args.password,
+            captcha_key=args.captcha_key,
+            source=args.source,
+        )
+    except scraper_cssbuy.SearchFailed as exc:
+        log.error("[%d/%d] Search failed for %r: %s", idx, total, keyword, exc)
+        return 0
 
     log.info("[%d/%d] Scraped %d products — uploading now", idx, total, len(products))
 

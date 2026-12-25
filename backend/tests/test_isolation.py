@@ -27,6 +27,7 @@ def dm(account, text, mid="m1", sender="customer-1"):
 
 def test_products_of_another_shop_do_not_exist(two_shops):
     a, b = two_shops
+    a.use_old_tools(), b.use_old_tools()
     pid = b.add_product(stage="REVIEWED")
     calls = [
         a.get(f"/api/products/{pid}"),
@@ -59,6 +60,7 @@ def test_the_same_supplier_product_can_be_in_two_shops(two_shops):
 
 def test_jobs_brands_and_keywords_are_private(two_shops):
     a, b = two_shops
+    a.use_old_tools(), b.use_old_tools()
     job = b.run(db.create_job, ["lamp"])
     brand = b.run(db.default_brand_id)
     b.run(db.add_keywords, brand, ["lamp"])
@@ -89,6 +91,7 @@ def test_settings_do_not_mix_and_the_body_cannot_pick_a_shop(two_shops):
 def test_images_need_their_own_link(two_shops):
     from config.paths import CLEANED_DIR
     a, b = two_shops
+    b.use_old_tools()
     pid = b.add_product(images=["https://x.example/1.jpg"])
     (CLEANED_DIR / f"cleaned_{pid}.jpg").write_bytes(b"\xff\xd8jpeg")
     b.run(db.update_product_fields, pid, {"images_json": json.dumps([f"/api/products/{pid}/cleaned-image"])})
@@ -159,11 +162,12 @@ PLATFORM_SECRETS = {"GEMINI_KEY": "k-gemini", "GROQ_KEY": "k-groq", "CSSBUY_USER
 
 def test_platform_settings_never_leave_the_server(two_shops, monkeypatch):
     a, _ = two_shops
+    a.use_old_tools()
     for name, value in PLATFORM_SECRETS.items():
         monkeypatch.setenv(name, value)
     a.connect_instagram("1784100")
     a.patch("/api/settings", json={"gemini_key": "mine", "instagram_access_token": "mine", "cssbuy_username": "mine"})
-    for path in ("/api/settings", "/api/autopilot", "/api/scheduler/status", "/api/auth/me"):
+    for path in ("/api/settings", "/api/autopilot", "/api/scheduler/status", "/api/auth/me", "/api/cook"):
         text = a.get(path).text
         assert not [v for v in [*PLATFORM_SECRETS.values(), "TOKEN-1784100", META_SECRET] if v in text], path
         assert "gemini_key" not in text and "cssbuy" not in text.replace("cssbuy_source", "")
@@ -200,7 +204,7 @@ def test_every_table_with_shop_data_is_guarded_and_erased(clean):
     assert {r["table_name"] for r in rows} == set(migrations.TENANT_TABLES)
 
 
-CROSS_SHOP = ("{where}", "WHERE ig_user_id=$1", "WHERE login_type=$1", "UPDATE webhook_events SET attempts", "FROM webhook_events WHERE", "UPDATE conversations SET ai_locked_until = now()", "UPDATE conversations SET status='needs_you', reason='send_failed' WHERE id",
+CROSS_SHOP = ("FROM posts WHERE status='posting'", "kind='search' AND status IN ('queued','scraping') AND id<$1", "WHERE kind='search' AND status IN ('scraping', 'ai_review')", "{where}", "WHERE ig_user_id=$1", "WHERE login_type=$1", "UPDATE webhook_events SET attempts", "FROM webhook_events WHERE", "UPDATE conversations SET ai_locked_until = now()", "UPDATE conversations SET status='needs_you', reason='send_failed' WHERE id",
               "WHERE status='sending' AND sent_at <", "FROM messages m\n            WHERE m.conversation_id = c.id", "WHERE expires_at < now()")   # built from parts, or meant to find the shop
 
 

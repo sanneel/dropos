@@ -66,6 +66,7 @@ def app(shop, monkeypatch):
     monkeypatch.setattr(meta_api, "transport", httpx.MockTransport(ig))
     # Fixed exchange rates, so no test depends on the National Bank's feed.
     fx._state.update(rates={"USD": 2.7, "EUR": 3.1}, date="2026-01-01", fetched_at=time.time(), approximate=False)
+    shop.use_old_tools()
     return shop, ig
 
 

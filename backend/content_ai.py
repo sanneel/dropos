@@ -17,6 +17,7 @@ a non-AI fallback, so a provider outage degrades quality, never availability.
 """
 
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -180,10 +181,13 @@ async def _openai_json(system: str, prompt: str, settings: dict, max_tokens: int
 # ── Gemini (text-only, same key as the scorer) ───────────────────────────────
 
 async def _gemini_json(system: str, prompt: str, settings: dict, max_tokens: int,
-                       temperature: float = 0.7, schema: Optional[dict] = None) -> Any:
+                       temperature: float = 0.7, schema: Optional[dict] = None, images: Optional[list] = None) -> Any:
     api_key = _key(settings, "gemini")
     from enrichment import _gemini_model
     model = _gemini_model(settings)
+    parts = [{"text": prompt}]
+    for label, jpeg in images or []:
+        parts += [{"text": label}, {"inline_data": {"mime_type": "image/jpeg", "data": base64.b64encode(jpeg).decode()}}]
     try:
         async with httpx.AsyncClient(timeout=45) as client:
             resp = await client.post(
@@ -191,7 +195,7 @@ async def _gemini_json(system: str, prompt: str, settings: dict, max_tokens: int
                 headers={"x-goog-api-key": api_key, "content-type": "application/json"},
                 json={
                     "system_instruction": {"parts": [{"text": system}]},
-                    "contents": [{"parts": [{"text": prompt}]}],
+                    "contents": [{"parts": parts}],
                     "generationConfig": {"response_mime_type": "application/json", "max_output_tokens": max_tokens,
                                          "temperature": temperature, **({"response_schema": schema} if schema else {})},
                 },
@@ -257,17 +261,26 @@ async def complete_json(system: str, prompt: str, settings: dict, max_tokens: in
     return None
 
 
+async def look_json(system: str, prompt: str, settings: dict, images: list, schema: dict) -> Any:
+    """Like complete_json with (label, jpeg) photos. Without Gemini the models judge from the text alone."""
+    if images and _key(settings, "gemini"):
+        result = await _gemini_json(system, prompt, settings, 4000, 0.3, schema, images)
+        if result is not None:
+            return result
+    return await complete_json(system, prompt, settings, 4000)
+
+
 # ── Caption writing (the "work about content" part) ───────────────────────────
 
-_CAPTION_SYSTEM = """You are the Instagram content writer for {store}, a {niche} shop.
-Audience: {audience}. All customer-facing text is GEORGIAN (ka).
+_CAPTION_SYSTEM = """You are the Instagram content writer for {store}. {about} All customer-facing text is GEORGIAN (ka).
 
 Write captions that sell without sounding like ads:
-1. HOOK — the first line must stop the scroll: a feeling, a "tag your person"
-   moment, or a specific little scene. Never start with the product name or "Buy".
+1. HOOK — the first line must stop the scroll: a feeling, a question
+   or a specific little scene. Never start with the product name or "Buy".
 2. DESIRE — 1–2 short sentences. Concrete and specific beats vague ("every time
    they touch the lamp, yours lights up" — not "a wonderful romantic gift").
-   Use the customer's own language, not marketing words.
+   Use the customer's own language, not marketing words. State only what the
+   product data says, never invent a size, a material or a function.
 3. CTA — how to order: DM with the word "მინდა", mention the price ₾{price}.
 Style: warm, playful, like texting a friend; 2–4 fitting emojis; short lines;
 total under 500 characters; NO hashtags inside the caption text.
@@ -284,16 +297,18 @@ Return ONLY JSON:
 async def generate_caption(product: dict, settings: dict, brand: dict | None = None) -> Optional[dict]:
     """Fresh caption + hashtags for one product. Returns dict or None."""
     brand = brand or {}
+    niche = brand.get("niche") or settings.get("niche")
+    audience = brand.get("target_audience") or settings.get("target_audience")
     system = _CAPTION_SYSTEM.format(
-        store=brand.get("name") or settings.get("store_name") or "Tskvili",
-        niche=brand.get("niche") or settings.get("niche") or "romantic gift",
-        audience=brand.get("target_audience") or settings.get("target_audience") or "Gen-Z couples in Georgia",
+        store=brand.get("name") or settings.get("store_name") or "an online shop",
+        about=" ".join(line for line in (f"It sells: {niche}." if niche else "", f"Audience: {audience}." if audience else "") if line),
         price=product.get("sell_price_eur") or "?",
     )
     prompt = json.dumps({
         "product_name": product.get("product_name") or "",
         "title": product.get("title_translated") or product.get("title") or "",
         "category": product.get("category") or "",
+        "description": (product.get("description") or "")[:600],
         "price_gel": product.get("sell_price_eur"),
         "ai_notes": {"emotional_hook": product.get("emotional_hook") or "", "viral_angle": product.get("viral_angle") or ""},
         "current_caption": (product.get("caption") or "")[:300],

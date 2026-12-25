@@ -105,8 +105,10 @@ async def _find_product(attachments: list[dict], reply_to: str) -> Optional[int]
     """The product behind a shared post, a story reply, or an answer to a product we sent."""
     ids = [a["media_id"] for a in attachments if a["media_id"]]
     if ids:
-        found = await db.fetchval("""SELECT id FROM products WHERE workspace_id=:ws AND instagram_media_id = ANY($1::text[])
-                                     ORDER BY id DESC LIMIT 1""", ids)
+        found = await db.fetchval("""
+            SELECT id FROM products WHERE workspace_id=:ws AND (instagram_media_id = ANY($1::text[])
+                   OR id IN (SELECT product_id FROM posts WHERE workspace_id=:ws AND media_id = ANY($1::text[])))
+            ORDER BY id DESC LIMIT 1""", ids)
         if found:
             return found
     if reply_to:

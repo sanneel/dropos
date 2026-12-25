@@ -3,6 +3,7 @@ Pipeline orchestrator.
 Stages: scrape → raw store → filter → profit → dedup → rule-score → hand-off to worker
 """
 
+import asyncio
 import logging
 from typing import Optional
 
@@ -16,6 +17,18 @@ log = logging.getLogger(__name__)
 
 # Products scoring below this raw threshold are dropped before AI to save tokens.
 _AI_PREFILTER_THRESHOLD = 40
+
+# All shops share one CSSBuy login, so only one search runs at a time
+_cssbuy = asyncio.Lock()
+
+
+async def scrape(keywords: list, max_per_keyword: int, settings: dict, source: Optional[str] = None) -> list:
+    async with _cssbuy:
+        return await scraper_cssbuy.scrape(
+            keywords, max_per_keyword,
+            username=settings.get("cssbuy_username"), password=settings.get("cssbuy_password"),
+            captcha_key=settings.get("captcha_2captcha_key"), source=source or str(settings.get("cssbuy_source") or "1688"),
+        )
 
 
 async def run_pipeline(
@@ -46,17 +59,14 @@ async def run_pipeline(
     await db.update_job(job_id, status="scraping", progress=5)
 
     # ── 1. Scrape ──────────────────────────────────────────────────────────────
-    cssbuy_user = settings.get("cssbuy_username")
-    cssbuy_pass = settings.get("cssbuy_password")
-    captcha_key = settings.get("captcha_2captcha_key")
     scan_source = source or str(settings.get("cssbuy_source") or "1688")
 
-    if cssbuy_user and cssbuy_pass:
-        raw_all = await scraper_cssbuy.scrape(
-            keywords, max_per_keyword,
-            username=cssbuy_user, password=cssbuy_pass,
-            captcha_key=captcha_key, source=scan_source,
-        )
+    if settings.get("cssbuy_username") and settings.get("cssbuy_password"):
+        try:
+            raw_all = await scrape(keywords, max_per_keyword, settings, scan_source)
+        except scraper_cssbuy.SearchFailed:
+            await db.update_job(job_id, status="error")
+            raise
     else:
         log.warning("Job %d: no scraper credentials configured", job_id)
         raw_all = []

@@ -171,10 +171,12 @@ async function refreshStats() {
 // ── Pages and router ────────────────────────────────────────────────────────
 const PAGES = [
   { id: 'inbox',    icon: 'inbox' },
+  { id: 'cook',     icon: 'cook', tabs: ['find', 'saved', 'on_sale'] },
   { id: 'posts',    icon: 'posts' },
   { id: 'settings', icon: 'settings', tabs: ['shop', 'instagram', 'replies', 'account'] },
 ];
 const ADVANCED_PAGES = [];   // filled by advanced.js when the shop has it
+const HIDDEN_PAGES = [{ id: 'welcome' }];
 const PAGE_RENDERERS = {};
 function registerPage(id, fn) { PAGE_RENDERERS[id] = fn; }
 
@@ -186,11 +188,11 @@ const VIEW_ALIASES = {
   scan: ['scans', 'new'], pipeline: ['scans', 'history'], chat: ['assistant'],
 };
 const SIMPLE_ALIASES = {
-  home: ['inbox'], review: ['inbox'], catalog: ['posts'], scans: ['inbox'], brands: ['settings'], analytics: ['posts'],
+  home: ['cook'], review: ['cook', 'find'], catalog: ['posts'], scans: ['cook', 'find'], brands: ['settings'], analytics: ['posts'],
   assistant: ['inbox'], curation: ['settings'], automation: ['settings', 'replies'], system: ['settings'],
 };
 
-function pageDef(id) { return PAGES.find(p => p.id === id) || ADVANCED_PAGES.find(p => p.id === id); }
+function pageDef(id) { return PAGES.find(p => p.id === id) || ADVANCED_PAGES.find(p => p.id === id) || HIDDEN_PAGES.find(p => p.id === id); }
 function pageLabel(def) { return def.label || t(`nav.${def.id}`); }
 function tabIds(def) { return (def.tabs || []).map(x => Array.isArray(x) ? x[0] : x); }
 
@@ -200,6 +202,8 @@ function _resolve(page, tab) {
   if (page === 'posts' && tab === 'all') [page, tab] = ['catalog', 'all'];
   if (VIEW_ALIASES[page]) { const [p, x] = VIEW_ALIASES[page]; page = p; tab = tab || x; }
   if (!pageDef(page) && SIMPLE_ALIASES[page]) [page, tab] = SIMPLE_ALIASES[page];
+  if (typeof page !== 'string' || !page || (page === 'inbox' && !currentPage)) page = needsWelcome() ? 'welcome' : 'inbox';
+  if (page === 'welcome' && !needsWelcome()) page = 'inbox';
   const def = pageDef(page) || PAGES[0], ids = tabIds(def);
   if (ids.length && !ids.includes(tab)) tab = ids[0];
   if (!ids.length && !def.free) tab = null;
@@ -331,7 +335,7 @@ function _handleReturnFlags() {
 
 async function loadSettings() {
   settingsData = await api('/settings');
-  if (settingsData.advanced_mode && settingsData.show_advanced && !ADVANCED_PAGES.length) await loadScript('assets/advanced.js?v=40').then(() => loadAdvanced());
+  if (settingsData.advanced_mode && settingsData.show_advanced && !ADVANCED_PAGES.length) await loadScript('assets/advanced.js?v=41').then(() => loadAdvanced());
   return settingsData;
 }
 async function bootApp() {
@@ -348,6 +352,9 @@ async function bootApp() {
   }
   useLanguage(settingsData.language);
   await refreshStats();
+  // Meta sends the owner back to Settings, but the first run is not over yet
+  if (needsWelcome() && /[?&]ig=/.test(location.search)) history.replaceState(null, '', `${location.pathname}${location.search}#welcome`);
+  currentPage = '';
   navigate(..._fromHash(), { replace: true });
   _handleReturnFlags();
   if (!window._statsTimer) window._statsTimer = setInterval(() => { if (currentPage !== 'login' && !document.hidden) refreshStats(); }, 20000);

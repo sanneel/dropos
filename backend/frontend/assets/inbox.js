@@ -217,11 +217,11 @@ async function saveOrder() {
 async function pickProduct() {
   openSheet(t('inbox.insert'), loadingState());
   let products = [];
-  try { products = (await api('/products?stage=LIVE&limit=200&sort=created')).products; } catch(e) { closeSheet(); return; }
+  try { products = (await api('/cook?tab=on_sale')).items; } catch(e) { closeSheet(); return; }
   if (!$('sheet')) return;
   $('sheet').querySelector('.sheet-body').innerHTML = products.length ? products.map(p => `
-    <button class="pick" onclick="sendProduct(this, ${p.id})">${firstImage(p) ? `<img src="${imageUrl(firstImage(p))}" alt="" loading="lazy"/>` : '<i class="nopic"></i>'}
-      <span><b>${escHtml(p.product_name || p.title_translated || '')}</b><br/>${money(p.sell_price_eur)}${p.in_stock === false ? ` · ${t('sold_out')}` : ''}</span></button>`).join('')
+    <button class="pick" onclick="sendProduct(this, ${p.id})">${p.images.length ? `<img src="${imageUrl(p.images[0])}" alt="" loading="lazy"/>` : '<i class="nopic"></i>'}
+      <span><b>${escHtml(p.name)}</b><br/>${money(p.price)}${p.in_stock === false ? ` · ${t('sold_out')}` : ''}</span></button>`).join('')
     : emptyState(IC.tag, t('inbox.no_products'));
 }
 async function sendProduct(btn, id) {

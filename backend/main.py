@@ -47,7 +47,7 @@ from config.paths import DATA_DIR, COLLAGE_DIR, CLEANED_DIR, data_path
 from image_editor import _convert_to_jpeg
 from services.cleaning import clean_product_image
 from collage import create_collage
-from services import public_images
+from services import photos, public_images
 from services.images import upload_product_image
 from database import db, init_db
 from runner import process_scraped_products, run_pipeline
@@ -59,8 +59,10 @@ from tenancy import OWNER_WORKSPACE, current_workspace, is_owner_workspace, use_
 import activity
 import autopilot
 import content_ai
+import cook
 import keyword_lab
 import instagram
+import publishing
 import instagram_connect
 import instagram_private
 import link_import
@@ -74,6 +76,7 @@ import reply_ai
 import webhook_queue
 import workspaces
 from routes import auth as auth_routes
+from routes import cook as cook_routes
 from routes import inbox as inbox_routes
 from routes import instagram as instagram_routes
 from routes import instagram_legacy
@@ -199,6 +202,8 @@ async def _start_background() -> None:
     _start(process_queued_items())
     _start(instagram_connect.check_loop())
     _start(reply_ai.run_loop())
+    _start(cook.run_loop())
+    _start(publishing.run_loop())
     _start(webhook_queue.run_loop(instagram_routes.handle_event))
 
     _scheduler = create_scheduler()
@@ -275,7 +280,7 @@ _PUBLIC_PATHS = {
 
 
 def _is_public(path: str) -> bool:
-    return not path.startswith("/api/") or path in _PUBLIC_PATHS or path.startswith("/api/collage-image/") \
+    return not path.startswith("/api/") or path in _PUBLIC_PATHS or path.startswith(("/api/collage-image/", "/api/media/")) \
         or (path.startswith("/api/products/") and path.endswith("/cleaned-image"))
 
 
@@ -315,6 +320,7 @@ app.include_router(auth_routes.router)
 app.include_router(instagram_routes.router)
 app.include_router(instagram_legacy.router)
 app.include_router(inbox_routes.router)
+app.include_router(cook_routes.router)
 app.include_router(public_routes.router)
 
 # ── Routes & Mounts ────────────────────────────────────────────────────────
@@ -504,6 +510,7 @@ class SettingsUpdate(BaseModel):
     ai_disclosure: Optional[bool] = None
     language: Optional[Literal["en", "ka"]] = None
     show_advanced: Optional[bool] = None
+    welcome_done: Optional[bool] = None
 
 # ── Helper Functions ────────────────────────────────────────────────────────
 
@@ -764,22 +771,22 @@ async def reset_database():
         log.error("Database reset failed: %s", e)
         raise HTTPException(500, detail="Reset failed")
 
-@app.get("/api/stats")
+@app.get("/api/stats", dependencies=[Depends(advanced_only)])
 async def get_stats():
     return await db.get_stats()
 
-@app.get("/api/products")
+@app.get("/api/products", dependencies=[Depends(advanced_only)])
 async def get_products(stage: str = ProductStage.SCRAPED.value, limit: int = 50, offset: int = 0, sort: str = "score", q: str = "", brand_id: Optional[int] = None):
     limit = max(1, min(limit, 500))
     products = await db.get_products(stage=stage, limit=limit, offset=max(0, offset), sort=sort, q=q, brand_id=brand_id)
     total = await db.count_products(stage=stage, q=q, brand_id=brand_id)
     return {"products": products, "total": total}
 
-@app.get("/api/products/{product_id}")
+@app.get("/api/products/{product_id}", dependencies=[Depends(advanced_only)])
 async def get_product(product_id: int):
     return await _get_product_or_404(product_id)
 
-@app.patch("/api/products/{product_id}")
+@app.patch("/api/products/{product_id}", dependencies=[Depends(advanced_only)])
 async def update_product(product_id: int, body: ProductUpdate):
     await _get_product_or_404(product_id)
     data = body.model_dump(exclude_none=True)
@@ -794,7 +801,9 @@ async def proxy_image(url: str, jpeg: bool = False):
     """Supplier photos for the browser, and for Instagram, which only takes JPEG when publishing."""
     try:
         data, kind = await public_images.fetch(unquote(url or "").strip())
-        if kind not in (("image/jpeg",) if jpeg else ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif")):
+        if jpeg:
+            data, kind = await asyncio.to_thread(photos.for_instagram, data), "image/jpeg"
+        elif kind not in ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"):
             data, kind = _convert_to_jpeg(data, kind)
     except HTTPException:
         raise
@@ -803,7 +812,7 @@ async def proxy_image(url: str, jpeg: bool = False):
         raise HTTPException(502, "The image could not be loaded")
     return Response(content=data, media_type=kind, headers={"Cache-Control": "public, max-age=86400"})
 
-@app.post("/api/products/{product_id}/approve")
+@app.post("/api/products/{product_id}/approve", dependencies=[Depends(advanced_only)])
 async def approve_product(product_id: int):
     p = await _get_product_or_404(product_id)
     _require_stage(p, ProductStage.ENRICHED.value, "Cannot approve product in stage '{stage}'")
@@ -817,7 +826,7 @@ async def approve_product(product_id: int):
 def _pname(p: dict) -> str:
     return (p.get("product_name") or p.get("title_translated") or p.get("title") or f"#{p.get('id')}")[:60]
 
-@app.post("/api/products/{product_id}/publish-website")
+@app.post("/api/products/{product_id}/publish-website", dependencies=[Depends(advanced_only)])
 async def publish_to_website(product_id: int):
     """Publish a product directly to the website catalog (sets LIVE, no Instagram posting)."""
     p = await _get_product_or_404(product_id)
@@ -827,7 +836,7 @@ async def publish_to_website(product_id: int):
     await _backup_products_to_sheets()
     return {"ok": True}
 
-@app.post("/api/approve")
+@app.post("/api/approve", dependencies=[Depends(advanced_only)])
 async def approve_products(body: ApproveRequest):
     approved = 0
     text_edit = 0
@@ -843,7 +852,7 @@ async def approve_products(body: ApproveRequest):
     await _backup_products_to_sheets()
     return {"ok": True, "TEXT_REMOVAL": text_edit, "REVIEWED": approved}
 
-@app.post("/api/reject")
+@app.post("/api/reject", dependencies=[Depends(advanced_only)])
 async def reject_products_batch(body: BatchRejectRequest):
     reason = (body.reason or "").strip() or None
     changed = await _stage_products(body.product_ids, ProductStage.REJECTED.value, reason=reason)
@@ -852,7 +861,7 @@ async def reject_products_batch(body: BatchRejectRequest):
     await _backup_products_to_sheets()
     return {"ok": True, "rejected": len(changed)}
 
-@app.post("/api/reject-all-pending")
+@app.post("/api/reject-all-pending", dependencies=[Depends(advanced_only)])
 async def reject_all_pending():
     products = await db.get_products(stage=ProductStage.ENRICHED.value, limit=10000, offset=0, sort="score")
     ids = [p["id"] for p in products]
@@ -870,7 +879,7 @@ _BULK_TRANSITIONS = {
     ProductStage.ENRICHED.value:     {ProductStage.REJECTED.value, ProductStage.REVIEWED.value, ProductStage.TEXT_REMOVAL.value},
 }
 
-@app.post("/api/products/bulk-status")
+@app.post("/api/products/bulk-status", dependencies=[Depends(advanced_only)])
 async def bulk_status(body: BulkStatusRequest):
     """Move up to 50 products to a stage (review hotkeys, chat actions)."""
     target = (body.stage or "").strip().upper()
@@ -900,7 +909,7 @@ async def bulk_status(body: BulkStatusRequest):
         await _backup_products_to_sheets()
     return {"ok": True, "moved": moved, "skipped": skipped}
 
-@app.post("/api/products/{product_id}/rewrite-caption")
+@app.post("/api/products/{product_id}/rewrite-caption", dependencies=[Depends(advanced_only)])
 async def rewrite_caption(product_id: int):
     """Write a fresh caption + hashtags with the content model (Claude/OpenAI/…)."""
     p = await _get_product_or_404(product_id)
@@ -918,20 +927,20 @@ async def rewrite_caption(product_id: int):
     return {"ok": True, **result, "provider": content_ai.provider_label(settings)}
 
 
-@app.post("/api/products/{product_id}/post")
+@app.post("/api/products/{product_id}/post", dependencies=[Depends(advanced_only)])
 async def post_product_single(product_id: int, bg: BackgroundTasks):
     p = await _get_product_or_404(product_id)
     _require_stage(p, ProductStage.REVIEWED.value, "Can only post approved products (stage: '{stage}')")
     bg.add_task(_post_and_export, [p])
     return {"ok": True, "queued": 1}
 
-@app.post("/api/post")
+@app.post("/api/post", dependencies=[Depends(advanced_only)])
 async def post_products_batch(body: PostRequest, bg: BackgroundTasks):
     to_post = await _stage_products(body.product_ids[:10], ProductStage.REVIEWED.value, required_stage=ProductStage.REVIEWED.value)
     bg.add_task(_post_and_export, to_post)
     return {"ok": True, "queued": len(to_post)}
 
-@app.post("/api/products/{product_id}/reject")
+@app.post("/api/products/{product_id}/reject", dependencies=[Depends(advanced_only)])
 async def reject_product_single(product_id: int, body: RejectRequest = None):
     reason = (body.reason or "").strip() if body else None
     p = await _get_product_or_404(product_id)
@@ -941,14 +950,14 @@ async def reject_product_single(product_id: int, body: RejectRequest = None):
     await _backup_products_to_sheets()
     return {"ok": True}
 
-@app.post("/api/products/{product_id}/reconsider")
+@app.post("/api/products/{product_id}/reconsider", dependencies=[Depends(advanced_only)])
 async def reconsider_product(product_id: int):
     await _get_product_or_404(product_id)
     await db.set_stage(product_id, ProductStage.ENRICHED.value)
     await _backup_products_to_sheets()
     return {"ok": True}
 
-@app.post("/api/products/{product_id}/text-edited")
+@app.post("/api/products/{product_id}/text-edited", dependencies=[Depends(advanced_only)])
 async def mark_text_edited(product_id: int):
     await _get_product_or_404(product_id)
     await db.update_product_fields(product_id, {"has_chinese_text": False, "chinese_text_note": ""})
@@ -956,7 +965,7 @@ async def mark_text_edited(product_id: int):
     await _backup_products_to_sheets()
     return {"ok": True}
 
-@app.post("/api/products/{product_id}/remove-text")
+@app.post("/api/products/{product_id}/remove-text", dependencies=[Depends(advanced_only)])
 async def remove_product_text(product_id: int):
     p = await _get_product_or_404(product_id)
     settings = await _settings()
@@ -987,13 +996,13 @@ async def serve_cleaned_image(product_id: int, sig: str = ""):
         raise HTTPException(404, "Not found")
     return await proxy_image(fallback)
 
-@app.patch("/api/products/{product_id}/note")
+@app.patch("/api/products/{product_id}/note", dependencies=[Depends(advanced_only)])
 async def update_note(product_id: int, body: NoteUpdate):
     await _get_product_or_404(product_id)
     await db.update_product_note(product_id, body.note)
     return {"ok": True}
 
-@app.post("/api/scan")
+@app.post("/api/scan", dependencies=[Depends(advanced_only)])
 async def start_scan(body: ScanRequest, bg: BackgroundTasks):
     job_id = await _create_scan_job(bg, body.keywords, body.max_per_keyword, body.source, body.brand_id)
     return {"job_id": job_id, "status": "started"}
@@ -1006,22 +1015,22 @@ async def ingest_products(body: IngestProductsRequest, bg: BackgroundTasks, auth
         bg.add_task(_in_workspace, current_workspace(), _run_ingest, job_id, body.products, brand_id)
     return {"job_id": job_id, "status": "uploaded"}
 
-@app.get("/api/jobs")
+@app.get("/api/jobs", dependencies=[Depends(advanced_only)])
 async def get_jobs(limit: int = 20):
     return await db.get_jobs(limit)
 
-@app.delete("/api/jobs")
+@app.delete("/api/jobs", dependencies=[Depends(advanced_only)])
 async def delete_jobs():
     """Clear scan history (jobs, raw snapshots, pipeline breakdown). Products are kept."""
     return {"ok": True, "deleted": await db.clear_scan_history()}
 
-@app.get("/api/jobs/{job_id}")
+@app.get("/api/jobs/{job_id}", dependencies=[Depends(advanced_only)])
 async def get_job(job_id: int):
     job = await db.get_job(job_id)
     if not job: raise HTTPException(404)
     return job
 
-@app.get("/api/jobs/{job_id}/pipeline")
+@app.get("/api/jobs/{job_id}/pipeline", dependencies=[Depends(advanced_only)])
 async def get_job_pipeline(job_id: int):
     job = await db.get_job(job_id)
     if not job: raise HTTPException(404)
@@ -1029,7 +1038,7 @@ async def get_job_pipeline(job_id: int):
     stages = _items_to_stages(items)
     return {"job": job, "stages": stages, "summary": _pipeline_summary(job, stages)}
 
-@app.get("/api/analytics")
+@app.get("/api/analytics", dependencies=[Depends(advanced_only)])
 async def get_analytics():
     data = await db.get_analytics()
     data["stats"] = await db.get_stats()
@@ -1037,7 +1046,7 @@ async def get_analytics():
 
 # ── Decision Intelligence (read-only, no AI calls) ───────────────────────────
 
-@app.get("/api/ai/decision-stats")
+@app.get("/api/ai/decision-stats", dependencies=[Depends(advanced_only)])
 async def get_decision_stats():
     """
     Returns raw decision-history statistics aggregated from the products and
@@ -1046,7 +1055,7 @@ async def get_decision_stats():
     return await decision_memory.build_summary(db)
 
 
-@app.post("/api/ai/analyze")
+@app.post("/api/ai/analyze", dependencies=[Depends(advanced_only)])
 async def analyze_decisions():
     """
     Runs the deterministic preference analyzer over the current decision history,
@@ -1064,21 +1073,21 @@ async def analyze_decisions():
     return {"findings": findings, "count": len(findings), "status": status}
 
 
-@app.get("/api/ai/recommendations")
+@app.get("/api/ai/recommendations", dependencies=[Depends(advanced_only)])
 async def get_recommendations(include_dismissed: bool = False):
     """Returns stored AI recommendations, newest first."""
     recs = await db.get_recommendations(include_dismissed=include_dismissed)
     return {"recommendations": recs, "count": len(recs)}
 
 
-@app.post("/api/ai/recommendations/{rec_id}/dismiss")
+@app.post("/api/ai/recommendations/{rec_id}/dismiss", dependencies=[Depends(advanced_only)])
 async def dismiss_recommendation(rec_id: int):
     """Mark a recommendation as dismissed so it is hidden from the default view."""
     await db.dismiss_recommendation(rec_id)
     return {"ok": True}
 
 
-@app.get("/api/ai/injection-stats")
+@app.get("/api/ai/injection-stats", dependencies=[Depends(advanced_only)])
 async def get_injection_stats():
     """
     Aggregate comparison of enrichment batches scored with context injection ON
@@ -1093,7 +1102,7 @@ async def get_injection_stats():
     return await db.get_injection_stats()
 
 
-@app.get("/api/ai/injection-log")
+@app.get("/api/ai/injection-log", dependencies=[Depends(advanced_only)])
 async def get_injection_log(limit: int = 50):
     """
     Recent enrichment batch log records, newest first.
@@ -1159,7 +1168,7 @@ class ChatRequest(BaseModel):
     execute_edits: Optional[bool] = False
     execute_approvals: Optional[bool] = False
 
-@app.post("/api/ai/chat")
+@app.post("/api/ai/chat", dependencies=[Depends(advanced_only)])
 async def ai_chat(body: ChatRequest):
     settings = await _settings()
     context = await _build_chat_context()
@@ -1185,7 +1194,7 @@ class GenerateBody(BaseModel):
     count: int = 10
 
 
-@app.get("/api/brands")
+@app.get("/api/brands", dependencies=[Depends(advanced_only)])
 async def brands_list():
     brands = await db.list_brands()
     counts = await db.brand_product_counts()
@@ -1206,7 +1215,7 @@ async def brands_list():
     return {"brands": out}
 
 
-@app.post("/api/brands")
+@app.post("/api/brands", dependencies=[Depends(advanced_only)])
 async def brands_create(body: BrandBody):
     if not (body.name or "").strip():
         raise HTTPException(400, "Brand name is required")
@@ -1218,7 +1227,7 @@ async def brands_create(body: BrandBody):
     return {"ok": True, "id": brand_id}
 
 
-@app.patch("/api/brands/{brand_id}")
+@app.patch("/api/brands/{brand_id}", dependencies=[Depends(advanced_only)])
 async def brands_update(brand_id: int, body: BrandBody):
     if not await db.get_brand(brand_id):
         raise HTTPException(404, "Brand not found")
@@ -1229,7 +1238,7 @@ async def brands_update(brand_id: int, body: BrandBody):
     return {"ok": True}
 
 
-@app.delete("/api/brands/{brand_id}")
+@app.delete("/api/brands/{brand_id}", dependencies=[Depends(advanced_only)])
 async def brands_delete(brand_id: int):
     ok = await db.delete_brand(brand_id)
     if not ok:
@@ -1237,7 +1246,7 @@ async def brands_delete(brand_id: int):
     return {"ok": True}
 
 
-@app.get("/api/brands/{brand_id}/keywords")
+@app.get("/api/brands/{brand_id}/keywords", dependencies=[Depends(advanced_only)])
 async def brand_keywords(brand_id: int):
     if not await db.get_brand(brand_id):
         raise HTTPException(404, "Brand not found")
@@ -1249,7 +1258,7 @@ async def brand_keywords(brand_id: int):
     return {"keywords": rows, "next_scan": next_scan, "min_sample": keyword_lab.MIN_SAMPLE}
 
 
-@app.post("/api/brands/{brand_id}/keywords")
+@app.post("/api/brands/{brand_id}/keywords", dependencies=[Depends(advanced_only)])
 async def brand_keywords_add(brand_id: int, body: KeywordsBody):
     if not await db.get_brand(brand_id):
         raise HTTPException(404, "Brand not found")
@@ -1257,7 +1266,7 @@ async def brand_keywords_add(brand_id: int, body: KeywordsBody):
     return {"ok": True, "added": added}
 
 
-@app.post("/api/brands/{brand_id}/keywords/generate")
+@app.post("/api/brands/{brand_id}/keywords/generate", dependencies=[Depends(advanced_only)])
 async def brand_keywords_generate(brand_id: int, body: GenerateBody):
     brand = await db.get_brand(brand_id)
     if not brand:
@@ -1277,7 +1286,7 @@ async def brand_keywords_generate(brand_id: int, body: GenerateBody):
     return {"ok": True, "added": added, "keywords": fresh}
 
 
-@app.patch("/api/keywords/{keyword_id}")
+@app.patch("/api/keywords/{keyword_id}", dependencies=[Depends(advanced_only)])
 async def keyword_update(keyword_id: int, status: str):
     if status not in ("active", "paused", "retired"):
         raise HTTPException(400, "status must be active | paused | retired")
@@ -1285,7 +1294,7 @@ async def keyword_update(keyword_id: int, status: str):
     return {"ok": True}
 
 
-@app.delete("/api/keywords/{keyword_id}")
+@app.delete("/api/keywords/{keyword_id}", dependencies=[Depends(advanced_only)])
 async def keyword_delete(keyword_id: int):
     await db.delete_keyword(keyword_id)
     return {"ok": True}
@@ -1298,7 +1307,7 @@ def _now_iso() -> str:
 
 # ── Autopilot ─────────────────────────────────────────────────────────────────
 
-@app.get("/api/autopilot")
+@app.get("/api/autopilot", dependencies=[Depends(advanced_only)])
 async def autopilot_status():
     settings = await _settings()
     posting = get_posting_scheduler_status(_posting_scheduler).get("jobs", [])
@@ -1309,14 +1318,14 @@ async def autopilot_status():
 class AutopilotToggle(BaseModel):
     enabled: bool
 
-@app.post("/api/autopilot/toggle")
+@app.post("/api/autopilot/toggle", dependencies=[Depends(advanced_only)])
 async def autopilot_toggle(body: AutopilotToggle):
     await db.update_settings({"autopilot_enabled": bool(body.enabled)})
     await activity.record("config", "Autopilot turned " + ("ON" if body.enabled else "OFF"))
     return {"ok": True, "enabled": bool(body.enabled)}
 
 
-@app.get("/api/activity")
+@app.get("/api/activity", dependencies=[Depends(advanced_only)])
 async def activity_feed(limit: int = 60, kinds: Optional[str] = None, since: Optional[str] = None):
     limit = max(1, min(limit, 300))
     kind_list = [k.strip() for k in kinds.split(",") if k.strip()] if kinds else None
@@ -1324,7 +1333,7 @@ async def activity_feed(limit: int = 60, kinds: Optional[str] = None, since: Opt
     return {"items": rows, "count": len(rows)}
 
 
-@app.get("/api/scheduler/status")
+@app.get("/api/scheduler/status", dependencies=[Depends(advanced_only)])
 async def scheduler_status():
     status = get_scheduler_status(_scheduler)
     status["posting"] = get_posting_scheduler_status(_posting_scheduler)
@@ -1341,7 +1350,7 @@ async def test_ai_connection(body: AITestRequest):
         return await content_ai.test_provider(body.provider, body.key, settings)
     return await ai_assistant.test_connection(body.provider, body.key, settings)
 
-@app.post("/api/scheduler/trigger")
+@app.post("/api/scheduler/trigger", dependencies=[Depends(advanced_only)])
 async def trigger_scheduled_scan(bg: BackgroundTasks, brand_id: Optional[int] = None):
     """Run a scan now for one brand, picking keywords the way Autopilot would."""
     settings = await _settings()
@@ -1365,7 +1374,7 @@ async def trigger_scheduled_scan(bg: BackgroundTasks, brand_id: Optional[int] = 
 
 # ── Collage posting ───────────────────────────────────────────────────────────
 
-@app.post("/api/collage/post")
+@app.post("/api/collage/post", dependencies=[Depends(advanced_only)])
 async def post_collage(body: CollagePostRequest):
     """Stitch 2–6 approved products into one grid image and post it to Instagram."""
     ids = list(dict.fromkeys(body.product_ids))[:6]
@@ -1412,6 +1421,7 @@ async def post_collage(body: CollagePostRequest):
         await db.log_post(p["id"])
         if result.post_url:
             await db.update_product_fields(p["id"], {"instagram_url": result.post_url, "instagram_media_id": result.media_id or ""})
+            await publishing.remember({**p, "caption": caption, "images": [public_url]}, result.post_url, result.media_id)
     await _backup_products_to_sheets()
     return {"ok": True, "status": result.status, "post_url": result.post_url, "image_url": public_url, "posted": [p["id"] for p in products]}
 
@@ -1483,7 +1493,7 @@ def _import_reply(stored: dict, product: dict) -> dict:
     }
 
 
-@app.post("/api/import/link")
+@app.post("/api/import/link", dependencies=[Depends(advanced_only)])
 @limiter.limit("30/minute")
 async def import_link(request: Request, body: LinkImportBody):
     """Expected misses (no link, blocked site, not a product page) come back as
@@ -1497,7 +1507,7 @@ async def import_link(request: Request, body: LinkImportBody):
     return _import_reply(await _store_imported_product(product, body.brand_id), product)
 
 
-@app.get("/api/import/button")
+@app.get("/api/import/button", dependencies=[Depends(advanced_only)])
 async def import_button(request: Request):
     """The 'Add to nore' browser button for this installation (a bookmark)."""
     token = str((await db.get_settings()).get("import_button_token") or "")
@@ -1571,6 +1581,7 @@ async def _post_and_export(products: list) -> None:
                     if res.post_url:
                         p["instagram_url"] = res.post_url  # Update local object for sheets export
                         await db.update_product_fields(p["id"], {"instagram_url": res.post_url, "instagram_media_id": res.media_id or ""})
+                        await publishing.remember(p, res.post_url, res.media_id)
                     await activity.record("posted", f"Posted “{_pname(p)}” to Instagram" + (" (simulated — no token)" if res.status == "mock" else ""), product_id=p["id"], meta={"url": res.post_url})
 
         if _sheets_on():

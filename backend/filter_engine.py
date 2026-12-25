@@ -1,6 +1,7 @@
 import hashlib
 import logging
 import math
+import re
 
 from config.runtime import get_config
 
@@ -79,6 +80,14 @@ _BRAND_REJECTS = [
     "gucci", "louis vuitton", "chanel", "dior", "prada", "givenchy",
     "cartier", "tiffany", "pandora", "swarovski", "rolex", "versace",
 ]
+
+_BANNED = re.compile(r"\b(" + "|".join(map(re.escape, _BRAND_REJECTS)) + r")\b", re.I)
+
+
+def is_banned(product: dict) -> bool:
+    """Copies of luxury brands, which no shop may sell."""
+    return bool(_BANNED.search(f"{product.get('title_translated') or ''} {product.get('title') or ''}"))
+
 
 # B2B / bulk-manufacturing signals — "custom print" removed because retail
 # couple gift products (matching hoodies, phone cases) legitimately use it.

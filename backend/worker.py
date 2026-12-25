@@ -23,6 +23,7 @@ import autopilot
 import content_ai
 import decision_memory
 import instagram
+import publishing
 import shop_settings
 import workspaces
 from tenancy import use_workspace
@@ -365,6 +366,7 @@ async def _publish_queued() -> None:
                     "posted_at": datetime.now(timezone.utc).isoformat(),
                 })
                 await db.log_post(pid)
+                await publishing.remember(p, res.post_url, res.media_id)
                 log.info("Publisher: pid=%d → LIVE (%s).", pid, res.post_url)
                 await activity.record("posted", f"Posted “{name}” to Instagram" + (" (simulated — no token)" if res.status == "mock" else ""),
                                       product_id=pid, meta={"url": res.post_url})

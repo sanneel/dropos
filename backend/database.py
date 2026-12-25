@@ -424,6 +424,8 @@ class Database:
             "scores_json",
             "posted_at",
             "ai_provider",
+            "in_stock",
+            "ai_reason",
         }
         updates = {k: v for k, v in (data or {}).items() if k in allowed}
         if "sell_price_eur" in updates:
@@ -704,8 +706,10 @@ class Database:
             "saving",
         )
         placeholders = ",".join(f"${i+1}" for i in range(len(active_statuses)))
+        await self.system_execute("""UPDATE jobs SET status=CASE status WHEN 'scraping' THEN 'queued' ELSE 'done' END
+                                     WHERE kind='search' AND status IN ('scraping', 'ai_review')""")
         status = await self.system_execute(
-            f"UPDATE jobs SET status='interrupted' WHERE status IN ({placeholders})",
+            f"UPDATE jobs SET status='interrupted' WHERE kind<>'search' AND status IN ({placeholders})",
             *active_statuses
         )
         try:
@@ -1407,6 +1411,7 @@ async def init_db():
                 ("instagram_url", "TEXT DEFAULT ''"),
                 ("instagram_media_id", "TEXT DEFAULT ''"),
                 ("in_stock", "BOOLEAN NOT NULL DEFAULT TRUE"),
+                ("ai_reason", "TEXT NOT NULL DEFAULT ''"),
                 # AI scoring v2 — written by worker.py, read by the review UI.
                 # These were missing from the schema, so every worker batch failed
                 # with "column composite_score does not exist" on a fresh DB.

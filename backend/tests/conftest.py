@@ -108,6 +108,10 @@ class Shop:
                 return await func(*args, **kwargs)
         return self.server.portal.call(go)
 
+    def use_old_tools(self):
+        from database import db
+        self.run(db.update_settings, {"advanced_mode": True})
+
     def chats(self, show="all"):
         return self.get(f"/api/inbox/conversations?show={show}").json()["items"]
 
