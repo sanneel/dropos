@@ -296,13 +296,8 @@ async function chatReconsider(ids) {
 }
 
 function _chatAiStatusBanner(settingsData) {
-  const hasGemini = settingsData?.gemini_key_set;
-  const hasGroq   = settingsData?.groq_key_set;
-  if (hasGemini || hasGroq) {
-    const which = hasGemini ? 'Gemini' : 'Groq';
-    return `<span class="chat-ai-badge ready">● ${which} connected</span>`;
-  }
-  return `<span class="chat-ai-badge warn">⚠ No AI key — <button onclick="navigate('settings')" style="background:none;border:none;color:inherit;cursor:pointer;font-size:inherit;padding:0;text-decoration:underline">add in Settings</button></span>`;
+  if (settingsData?.features?.ai) return `<span class="chat-ai-badge ready">● AI ready</span>`;
+  return `<span class="chat-ai-badge warn">AI is not set up on this DropOS</span>`;
 }
 
 function _chatContextStrip(s) {
@@ -344,7 +339,7 @@ async function renderAssistant() {
   renderChatMessages();
 
   if (chatHistory.length === 0) {
-    chatAppend('assistant', 'Welcome to Cute Couple Gifts operations. I have full access to your pipeline — pending products, approvals, rejections, scan history, keyword analytics, and AI recommendations.\n\nAsk me to review the queue, surface rejected gems, suggest title improvements, or summarise performance. What do you need?');
+    chatAppend('assistant', 'I can see your products, approvals, rejections, scans and keywords.\n\nAsk me to review the queue, surface rejected gems, suggest title improvements, or summarise performance. What do you need?');
   }
 }
 

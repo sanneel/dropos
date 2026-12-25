@@ -14,9 +14,11 @@ from typing import Optional
 
 from config.paths import CLEANED_DIR
 from database import db
+from instagram_connect import public_base_url
 from image_editor import remove_text as clipdrop_remove_text, remove_text_bytes
 from models import ProductStage
 from services.images import upload_product_image
+from signing import sign_image
 
 log = logging.getLogger(__name__)
 
@@ -85,8 +87,8 @@ async def clean_product_image(product: dict, settings: dict) -> dict:
         new_url = supabase_url
         imgs = [new_url] + [img for img in original_imgs if img != url]
     else:
-        base = str(settings.get("public_base_url") or "").rstrip("/")
-        new_url = f"{base}/api/products/{pid}/cleaned-image" if base else f"/api/products/{pid}/cleaned-image"
+        base = public_base_url()
+        new_url = sign_image(f"{base}/api/products/{pid}/cleaned-image")
         imgs = [new_url, url] + [img for img in original_imgs if img != url]
 
     public = bool(supabase_url) or new_url.startswith("http")

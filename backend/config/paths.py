@@ -29,3 +29,8 @@ COLLAGE_DIR = data_path("collages")
 CLEANED_DIR = data_path("cleaned")
 PG_DIR = data_path("pg")
 SECRET_FILE = data_path("jwt_secret.key", is_file=True)
+UPLOADS_DIR = data_path("uploads")
+
+
+def shop_dir(workspace_id: int) -> Path:
+    return data_path("uploads", str(int(workspace_id)))

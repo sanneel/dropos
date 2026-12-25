@@ -17,9 +17,12 @@ from typing import Optional
 
 import activity
 import autopilot
-from config.runtime import get_config, merge_env_with_settings
+from config.runtime import get_config
 from database import db
 from runner import run_pipeline
+import shop_settings
+from tenancy import use_workspace
+import workspaces
 
 log = logging.getLogger(__name__)
 
@@ -39,49 +42,56 @@ class PipelineScheduler:
             await asyncio.sleep(_TICK_SECONDS)
             if not self.running:
                 break
-            try:
-                settings = merge_env_with_settings(await db.get_settings())
-                # Legacy env override: SCRAPE_INTERVAL seconds → hours
-                env_interval = get_config("SCRAPE_INTERVAL", None)
-                if env_interval:
+            for workspace_id in await workspaces.all_ids():
+                with use_workspace(workspace_id):
                     try:
-                        settings["scan_interval_hours"] = max(0.25, float(env_interval) / 3600)
-                    except (TypeError, ValueError):
-                        pass
+                        await self._tick()
+                    except Exception as exc:
+                        self._last_error = str(exc)
+                        log.exception("Scheduler tick failed")
 
-                await self._housekeeping(settings)
-                await self._keyword_generation(settings)
+    async def _tick(self) -> None:
+        settings = await shop_settings.load()
+        if not autopilot.enabled(settings):
+            return
+        # Legacy env override: SCRAPE_INTERVAL seconds → hours
+        env_interval = get_config("SCRAPE_INTERVAL", None)
+        if env_interval:
+            try:
+                settings["scan_interval_hours"] = max(0.25, float(env_interval) / 3600)
+            except (TypeError, ValueError):
+                pass
 
-                if await db.get_active_job():
-                    continue
-                brand = await self._next_due_brand(settings)
-                if not brand:
-                    continue
+        await self._housekeeping(settings)
+        await self._keyword_generation(settings)
 
-                keywords = await self._pick_keywords(brand)
-                if not keywords:
-                    continue
+        if await db.get_active_job():
+            return
+        brand = await self._next_due_brand(settings)
+        if not brand:
+            return
 
-                self.scanning = True
-                await activity.record("scan_started", f"Autopilot scan for {brand['name']} — {len(keywords)} keywords: {', '.join(keywords[:4])}{'…' if len(keywords) > 4 else ''}",
-                                      meta={"brand_id": brand["id"], "keywords": keywords})
-                try:
-                    await db.touch_keywords_scanned(brand["id"], keywords)
-                    summary = await run_pipeline(keywords=keywords, max_per_keyword=50, settings=settings, brand_id=brand["id"])
-                    self._last_run = f"brand={brand['name']} job={summary.get('job_id')} candidates={summary.get('after_score')}"
-                    self._last_error = None
-                    await activity.record("scan_done", f"{brand['name']}: scan finished — {summary.get('scraped', 0)} scraped, {summary.get('after_score', 0)} sent to AI scoring",
-                                          meta={**summary, "brand_id": brand["id"]})
-                    log.info("Autopilot scan complete: %s", summary)
-                except Exception as exc:
-                    self._last_error = str(exc)
-                    await activity.record("scan_failed", f"{brand['name']}: scan failed: {exc}", level="error")
-                    log.exception("Autopilot scan failed")
-                finally:
-                    self.scanning = False
-            except Exception as exc:
-                self._last_error = str(exc)
-                log.exception("Scheduler tick failed")
+        keywords = await self._pick_keywords(brand)
+        if not keywords:
+            return
+
+        self.scanning = True
+        await activity.record("scan_started", f"Autopilot scan for {brand['name']} — {len(keywords)} keywords: {', '.join(keywords[:4])}{'…' if len(keywords) > 4 else ''}",
+                              meta={"brand_id": brand["id"], "keywords": keywords})
+        try:
+            await db.touch_keywords_scanned(brand["id"], keywords)
+            summary = await run_pipeline(keywords=keywords, max_per_keyword=50, settings=settings, brand_id=brand["id"])
+            self._last_run = f"brand={brand['name']} job={summary.get('job_id')} candidates={summary.get('after_score')}"
+            self._last_error = None
+            await activity.record("scan_done", f"{brand['name']}: scan finished — {summary.get('scraped', 0)} scraped, {summary.get('after_score', 0)} sent to AI scoring",
+                                  meta={**summary, "brand_id": brand["id"]})
+            log.info("Autopilot scan complete: %s", summary)
+        except Exception as exc:
+            self._last_error = str(exc)
+            await activity.record("scan_failed", f"{brand['name']}: scan failed: {exc}", level="error")
+            log.exception("Autopilot scan failed")
+        finally:
+            self.scanning = False
 
     async def _next_due_brand(self, settings: dict):
         """Round-robin: the active brand whose last scan is oldest and past the interval."""
@@ -94,7 +104,7 @@ class PipelineScheduler:
             return None
         due = []
         for b in brands:
-            last = await db.fetchval("SELECT created_at FROM jobs WHERE brand_id=$1 ORDER BY id DESC LIMIT 1", b["id"])
+            last = await db.fetchval("SELECT created_at FROM jobs WHERE workspace_id=:ws AND brand_id=$1 ORDER BY id DESC LIMIT 1", b["id"])
             if autopilot.scan_due(settings, last):
                 due.append((str(last or ""), b))
         if not due:

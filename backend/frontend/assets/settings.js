@@ -1,22 +1,25 @@
-/* ═══ DropOS — Settings: setup checklist · connections · curation · automation · advanced ═══ */
+/* ═══ DropOS: settings ═══ */
 
 async function renderSettings(tab) {
-  const subs = { setup: 'what is connected, what is missing', connections: 'keys, logins and tokens', curation: 'how the AI judges products and how prices are set', automation: 'what Autopilot does and when', advanced: 'backup, installation, danger zone' };
+  const subs = { instagram: 'your connection', curation: 'how the AI judges products and how prices are set', automation: 'what Autopilot does and when', advanced: 'backup and danger zone', account: 'your login and shop' };
   setTitle('Settings', subs[tab] || '');
-  setActions(`<button id="settings-save-btn" class="btn btn-primary" onclick="saveSettings()">Save changes</button>`);
+  setActions(tab === 'account' ? '' : `<button id="settings-save-btn" class="btn btn-primary" onclick="saveSettings()">Save changes</button>`);
   const el = document.getElementById('content');
   el.innerHTML = tabBar('settings') + loadingState('Loading settings…');
-  try { settingsData = await api('/settings'); } catch(e) { el.innerHTML = tabBar('settings') + emptyState('!', 'Could not load settings'); return; }
+  let me = {};
+  try { settingsData = await api('/settings'); me = await api('/auth/me'); } catch(e) { el.innerHTML = tabBar('settings') + emptyState('!', 'Could not load settings'); return; }
   try { autopilotData = await api('/autopilot'); } catch(e) {}
   const s = settingsData;
+  if (s.legacy_instagram && typeof legacyInstagramPanel === 'undefined') await loadScript('assets/legacy.js?v=32');
   // All panels are rendered (so Save can read every field); only the active one is shown.
+  const panel = (id, html) => `<section class="spanel ${tab === id ? 'show' : ''}" id="sp-${id}">${html}</section>`;
   el.innerHTML = tabBar('settings') + `
     <div class="settings-panels">
-      <section class="spanel ${tab==='setup'?'show':''}" id="sp-setup">${setupPanel(s)}</section>
-      <section class="spanel ${tab==='connections'?'show':''}" id="sp-connections">${connectionsPanel(s)}</section>
-      <section class="spanel ${tab==='curation'?'show':''}" id="sp-curation">${curationPanel(s)}</section>
-      <section class="spanel ${tab==='automation'?'show':''}" id="sp-automation">${automationPanel(s)}</section>
-      <section class="spanel ${tab==='advanced'?'show':''}" id="sp-advanced">${advancedPanel(s)}</section>
+      ${panel('instagram', instagramPanel(s))}
+      ${panel('curation', curationPanel(s))}
+      ${panel('automation', automationPanel(s))}
+      ${panel('advanced', advancedPanel(s))}
+      ${panel('account', accountPanel(me))}
     </div>`;
   setTimeout(loadSchedulerStatus, 100);
   setTimeout(loadReplyLog, 150);
@@ -27,243 +30,49 @@ const fieldRow = (label, input, help = '') => `<div class="form-group"><label>${
 const secretInput = (id, isSet, placeholder) => `<input type="password" id="${id}" value="" autocomplete="new-password" placeholder="${isSet ? '••••••••  saved — paste a new value to replace' : escHtml(placeholder)}"/>`;
 const statusChip = (ok, okText = 'Connected', badText = 'Not set') => `<span class="chip ${ok ? 'v-strong' : 'v-text'}">${ok ? okText : badText}</span>`;
 
-// ── Setup checklist ──────────────────────────────────────────────────────────
-function setupPanel(s) {
-  const ap = autopilotData || { stages: [], enabled: false };
-  const items = [
-    { ok: !!s.gemini_key_set, title: 'AI scoring (Gemini)', desc: s.gemini_key_set ? `Products are scored by ${escHtml(s.gemini_model || 'gemini-2.5-flash-lite')}.` : 'Without it nothing is judged — every product lands in Review unscored. Free key at aistudio.google.com.', tab: 'connections' },
-    { ok: !!(s.cssbuy_username && s.cssbuy_password_set), title: 'Product source (CSSBuy)', desc: s.cssbuy_username ? `Logged in as ${escHtml(s.cssbuy_username)} · source: ${escHtml(s.cssbuy_source || '1688')}.` : 'Your CSSBuy login lets DropOS scrape 1688 / Taobao.', tab: 'connections' },
-    { ok: !!s.instagram_connected, title: 'Instagram', desc: s.instagram_oauth?.connected ? `Connected as @${escHtml(s.instagram_oauth.username || '')} through Instagram's own login — the connection renews itself.` : s.instagram_connected ? ({
-        browser: `Posting through the browser${s.ig_browser_state?.username ? ' as @' + escHtml(s.ig_browser_state.username) : ''} — no login event, so no checkpoint.`,
-        private: `Connected by direct login${s.ig_private_state?.username ? ' as @' + escHtml(s.ig_private_state.username) : ''} — posts, reads comments & DMs.`,
-      }[s.instagram_mode] || `Official API — posting to ${escHtml(s.instagram_user_id || '')}.`) : 'One button: you approve on Instagram\'s own page, and no password or token is given to DropOS. Until then posts are simulated.', tab: 'connections' },
-    { ok: !!s.image_storage_set, soft: true, title: 'Image storage (Supabase)', desc: s.image_storage_set ? 'Photos are re-hosted on a public URL Instagram can always fetch.' : 'Optional but recommended: supplier CDN links usually work, Supabase Storage (free) always works. Set SUPABASE_URL + SUPABASE_SERVICE_ROLE_KEY in .env.', tab: 'connections' },
-    { ok: !!s.clipdrop_key_set, soft: true, title: 'Photo cleaning (Clipdrop)', desc: s.clipdrop_key_set ? 'Chinese text / watermarks are removed automatically.' : 'Optional: cleans Chinese text from photos so they can be posted. 100 free images / month.', tab: 'connections' },
-    { ok: !!(s.anthropic_key_set || s.openai_key_set), soft: true, title: 'Content writer (Claude / OpenAI)', desc: (s.anthropic_key_set || s.openai_key_set) ? `Captions are rewritten by ${escHtml(s.content_provider === 'auto' ? (s.anthropic_key_set ? 'Claude' : 'OpenAI') : s.content_provider || 'auto')} right before posting.` : 'Optional: a second model writes stronger Georgian captions (hook → desire → CTA) at post time, generates keywords and powers the Assistant.', tab: 'connections' },
-    (() => { const sc = (ap.stages || []).find(x => x.key === 'scan') || { blockers: [] };
-       const kwOk = !sc.blockers.some(b => /brands page/i.test(b));
-       return { ok: kwOk, title: 'Brands & keywords', desc: kwOk ? (sc.detail || 'Keyword pools are ready.') : sc.blockers.find(b => /brands page/i.test(b)), action: `<button class="btn btn-sm ${kwOk ? '' : 'btn-primary'}" onclick="navigate('brands')">${kwOk ? 'Open Brands' : 'Set up'}</button>` }; })(),
-    { ok: !!ap.enabled, title: 'Autopilot', desc: ap.enabled ? `On — ${ap.stages.filter(x => x.active).length} of 6 stages running.` : 'Off — turn it on once the items above are green.', tab: null, action: `<button class="btn btn-sm ${ap.enabled ? '' : 'btn-primary'}" onclick="navigate('home')">${ap.enabled ? 'Open Home' : 'Turn on'}</button>` },
-  ];
-  const done = items.filter(i => i.ok).length;
-  return `
-    <div class="setup-hd">
-      <div><h3>Setup checklist</h3><p class="muted">${done} of ${items.length} done. Items marked optional improve reliability but are not required.</p></div>
-      <div class="setup-bar"><i style="width:${Math.round(done / items.length * 100)}%"></i></div>
-    </div>
-    <ul class="setup-list">
-      ${items.map(i => `
-        <li class="${i.ok ? 'ok' : i.soft ? 'soft' : 'todo'}">
-          <span class="setup-ic">${i.ok ? IC.check : (i.soft ? '○' : '!')}</span>
-          <div class="setup-txt"><b>${escHtml(i.title)}${!i.ok && i.soft ? ' <span class="muted">(optional)</span>' : ''}</b><div class="muted">${i.desc}</div></div>
-          <div class="setup-act">${i.action || (i.tab ? `<button class="btn btn-sm ${i.ok ? '' : 'btn-primary'}" onclick="navigate('settings','${i.tab}')">${i.ok ? 'Change' : 'Set up'}</button>` : '')}</div>
-        </li>`).join('')}
-    </ul>`;
-}
-
-// ── Connections ──────────────────────────────────────────────────────────────
-function connectionsPanel(s) {
+// ── Instagram ────────────────────────────────────────────────────────────────
+function instagramPanel(s) {
   return `
     <div class="settings-grid">
       <div class="card">
-        <div class="card-hd"><h3>AI</h3><span class="muted">scoring · captions · assistant</span></div>
-        <div class="kv"><span>Gemini</span>${statusChip(s.gemini_key_set, 'Active')}<button class="btn btn-sm" onclick="testApiKey('gemini')" id="test-gemini-btn">Test</button></div>
-        ${fieldRow('Gemini API key', secretInput('s-gemini', s.gemini_key_set, 'AIzaSy…  (free at aistudio.google.com)'))}
-        ${fieldRow('Gemini model', `<input type="text" id="s-gemini-model" value="${escHtml(s.gemini_model || 'gemini-2.5-flash-lite')}" class="mono"/>`, 'Change only if Google retires the model.')}
-        <div id="gemini-test-result" class="help" style="display:none"></div>
-        <div class="kv" style="margin-top:14px"><span>Groq <span class="muted">(text-only fallback)</span></span>${statusChip(s.groq_key_set, 'Active')}<button class="btn btn-sm" onclick="testApiKey('groq')" id="test-groq-btn">Test</button></div>
-        ${fieldRow('Groq API key', secretInput('s-groq', s.groq_key_set, 'gsk_…  (free at console.groq.com)'))}
-        <div id="groq-test-result" class="help" style="display:none"></div>
-        <div class="kv" style="margin-top:14px"><span>Clipdrop <span class="muted">(photo cleaning)</span></span>${statusChip(s.clipdrop_key_set, 'Active')}</div>
-        ${fieldRow('Clipdrop API key', secretInput('s-clipdrop', s.clipdrop_key_set, 'sk_…  (clipdrop.co/apis — 100 free / month)'))}
+        <div class="card-hd"><h3>Instagram</h3>${statusChip(s.instagram_connected, 'Connected', 'Not connected')}</div>
+        ${igConnectBox(s.instagram || {})}
       </div>
-
-      <div class="card">
-        <div class="card-hd"><h3>Content writer</h3><span class="muted">captions · keywords · assistant</span></div>
-        <div class="help" style="margin-bottom:10px">Gemini stays the <b>eyes</b> (it scores product photos). A second model can be the <b>writer</b>:
-          it rewrites the Instagram caption right before each post, generates keywords, and answers in the Assistant.</div>
-        ${fieldRow('Writer model', `<select id="s-content-provider">
-            <option value="auto"   ${(s.content_provider||'auto')==='auto'   ? 'selected':''}>Auto — best available (Claude → OpenAI → Gemini → Groq)</option>
-            <option value="claude" ${s.content_provider==='claude' ? 'selected':''}>Claude (Anthropic)</option>
-            <option value="openai" ${s.content_provider==='openai' ? 'selected':''}>OpenAI</option>
-            <option value="gemini" ${s.content_provider==='gemini' ? 'selected':''}>Gemini (same key as scoring)</option>
-            <option value="groq"   ${s.content_provider==='groq'   ? 'selected':''}>Groq</option>
-          </select>`)}
-        <div class="kv" style="margin-top:8px"><span>Claude</span>${statusChip(s.anthropic_key_set, 'Active')}<button class="btn btn-sm" onclick="testApiKey('claude')" id="test-claude-btn">Test</button></div>
-        ${fieldRow('Claude API key', secretInput('s-anthropic', s.anthropic_key_set, 'sk-ant-…  (console.anthropic.com)'))}
-        ${fieldRow('Claude model', `<input type="text" id="s-anthropic-model" value="${escHtml(s.anthropic_model || 'claude-opus-5')}" class="mono"/>`, 'Default claude-opus-5 (best quality). claude-sonnet-5 or claude-haiku-4-5 are cheaper — your call.')}
-        <div id="claude-test-result" class="help" style="display:none"></div>
-        <div class="kv" style="margin-top:12px"><span>OpenAI</span>${statusChip(s.openai_key_set, 'Active')}<button class="btn btn-sm" onclick="testApiKey('openai')" id="test-openai-btn">Test</button></div>
-        ${fieldRow('OpenAI API key', secretInput('s-openai', s.openai_key_set, 'sk-…  (platform.openai.com)'))}
-        ${fieldRow('OpenAI model', `<input type="text" id="s-openai-model" value="${escHtml(s.openai_model || 'gpt-5-mini')}" class="mono"/>`)}
-        <div id="openai-test-result" class="help" style="display:none"></div>
-      </div>
-
-      <div class="card">
-        <div class="card-hd"><h3>Product source — CSSBuy</h3>${statusChip(s.cssbuy_username && s.cssbuy_password_set, 'Logged in', 'Not set')}</div>
-        ${fieldRow('CSSBuy e-mail', `<input type="text" id="s-cssbuy-user" value="${escHtml(s.cssbuy_username || '')}" placeholder="you@email.com"/>`)}
-        ${fieldRow('CSSBuy password', secretInput('s-cssbuy-pass', s.cssbuy_password_set, ''))}
-        ${fieldRow('Source platform', `<select id="s-cssbuy-source">
-            <option value="1688"   ${String(s.cssbuy_source||'1688')==='1688'   ? 'selected':''}>1688 — real sales data, ranked by orders</option>
-            <option value="taobao" ${String(s.cssbuy_source||'')==='taobao' ? 'selected':''}>Taobao — broader catalog, no sales filter</option>
-            <option value="both"   ${String(s.cssbuy_source||'')==='both'   ? 'selected':''}>Both</option>
-          </select>`)}
-        ${fieldRow('2captcha key <span class="muted">(optional)</span>', secretInput('s-captcha-key', s.captcha_2captcha_key_set, 'for automatic captcha solving'), s.captcha_2captcha_key_set ? 'Captchas are solved automatically.' : 'Without it a browser window opens on first login so you can solve the captcha yourself; the session is saved afterwards.')}
-        <details class="adv"><summary>Hosted setup — scrape from another PC</summary>
-          <label class="check"><input type="checkbox" id="s-local-only" ${s.local_scraping_only ? 'checked' : ''}/> Store data here, scrape locally only</label>
-          ${fieldRow('Ingest API token', secretInput('s-ingest-token', s.ingest_api_token_set, 'a private random token'), 'Used by <code>local_scrape_upload.py</code> to upload results to this instance.')}
-        </details>
-      </div>
-
-      <div class="card">
-        <div class="card-hd"><h3>Instagram</h3>${statusChip(s.instagram_connected, s.instagram_oauth?.connected ? 'Connected' : s.instagram_mode === 'private' ? 'Direct login' : 'Official API', 'Simulated')}</div>
-        ${igConnectBox(s)}
-        <div class="hint ${s.image_storage_set ? 'ok' : 'warn'}" style="margin-top:6px">${s.image_storage_set
-          ? 'Image storage (Supabase) configured — photos are re-hosted on a public URL Instagram can always fetch.'
-          : 'Image storage not configured: Instagram downloads photos straight from the supplier CDN, which usually works. For reliability add <code>SUPABASE_URL</code> + <code>SUPABASE_SERVICE_ROLE_KEY</code> to <code>.env</code> and restart.'}</div>
-        <details class="adv" ${!s.instagram_oauth?.connected && s.instagram_connected ? 'open' : ''}><summary>Other connection methods</summary>
-        ${fieldRow('Connection method', `<select id="s-ig-backend" onchange="document.getElementById('ig-private-box').style.display=this.value==='graph'?'none':'block';document.getElementById('ig-graph-box').style.display=this.value==='private'?'none':'block'">
-            <option value="auto"    ${(s.instagram_backend||'auto')==='auto'    ? 'selected':''}>Auto — browser when on, else direct login, else official API</option>
-            <option value="browser" ${s.instagram_backend==='browser' ? 'selected':''}>Browser — posts through instagram.com (no login event)</option>
-            <option value="private" ${s.instagram_backend==='private' ? 'selected':''}>Direct login — no Meta account needed</option>
-            <option value="graph"   ${s.instagram_backend==='graph'   ? 'selected':''}>Official API (Meta developer app)</option>
-          </select>`)}
-
-        <div class="card-sm" style="margin:10px 0 14px">
-          <label class="check"><input type="checkbox" id="s-igb-enabled" ${s.ig_browser_enabled ? 'checked' : ''}/>
-            <b>Use the browser backend</b> <span class="muted">— Playwright posts through instagram.com</span></label>
-          <div class="help" style="margin-top:6px">
-            It never signs in: the automation profile is seeded with the <span class="mono">sessionid</span> cookie above,
-            so there is no login for Instagram to challenge. This is the way in when direct login is stuck on a checkpoint.
-            <span class="muted">Set your Instagram language to English — the flow follows the English buttons first.</span>
-          </div>
-          <div class="row" style="margin-top:8px">
-            <button class="btn btn-sm btn-green" onclick="igBrowserCheck(this)">Check browser session</button>
-            <button class="btn btn-sm" onclick="igBrowserLoginWindow(this)" title="Open Instagram in the automation browser and sign in by hand">Open login window</button>
-            <button class="btn btn-sm btn-danger-ghost" onclick="igBrowserReset()" title="Delete the automation profile">Reset profile</button>
-            <label class="check" style="margin-left:6px"><input type="checkbox" id="s-igb-headed" ${s.ig_browser_headed !== false ? 'checked' : ''}/> Show the window</label>
-          </div>
-          <div id="igb-status" class="help" style="margin-top:6px">${igBrowserStatusLine(s.ig_browser_state)}</div>
-        </div>
-
-        <div id="ig-private-box" style="display:${(s.instagram_backend||'auto')==='graph'?'none':'block'}">
-          <div class="hint ${s.ig_private_state?.status === 'ok' ? 'ok' : 'info'}" style="margin:8px 0 12px">
-            <b>Direct login</b> signs in like the Instagram app — just your username &amp; password, no Meta developer account.
-            It posts, reads comments &amp; DMs (checked every ${s.ig_poll_minutes || 5} min) and replies.
-            <span class="muted">Unofficial: keep volumes human (the daily post cap does this). If Instagram asks to confirm the login, approve it in the app, then press “Log in now”.</span>
-          </div>
-          <div class="form-row">
-            ${fieldRow('Instagram username', `<input type="text" id="s-igp-user" value="${escHtml(s.ig_private_username || '')}" placeholder="yourstore" autocomplete="off"/>`)}
-            ${fieldRow('Instagram password', secretInput('s-igp-pass', s.ig_private_password_set, ''))}
-          </div>
-          <details class="adv" ${s.ig_private_state?.challenge ? 'open' : ''}>
-            <summary>Instagram keeps asking to confirm? Sign in with a session cookie</summary>
-            <div class="help" style="margin-bottom:8px">
-              When Instagram answers with a checkpoint that has no code, hand over a session from a browser
-              where you are already logged in — that skips the login step completely.<br/>
-              In Chrome on this PC, open <span class="mono">instagram.com</span> (logged in) →
-              <b>F12</b> → <b>Application</b> → <b>Cookies</b> → <span class="mono">https://www.instagram.com</span> →
-              copy the value of <span class="mono">sessionid</span> and paste it here, then Save and press “Log in now”.
-              <span class="muted">Treat it like a password. Logging out of that browser tab invalidates it.</span>
-            </div>
-            ${fieldRow('sessionid cookie', secretInput('s-igp-sid', s.ig_session_id_set, ''))}
-          </details>
-          <div class="row" style="margin-bottom:8px">
-            <button class="btn btn-sm btn-green" onclick="igPrivateLogin(this)">Log in now</button>
-            <input type="text" id="s-igp-code" placeholder="verification code (only if asked)" style="max-width:220px"/>
-            <button class="btn btn-sm" onclick="igPrivatePoll(this)" title="Read comments & DMs right now">Check messages now</button>
-            <button class="btn btn-sm btn-danger-ghost" onclick="igPrivateReset()" title="Forget the saved session">Reset session</button>
-          </div>
-          <div id="igp-status" class="help">${igPrivateStatusLine(s.ig_private_state)}</div>
-          <details class="adv"><summary>Advanced — device &amp; safety</summary>
-            <div class="help" style="margin-bottom:8px">Defaults are tuned for a Georgian phone posting a couple of times a day. Change these only if you know why.</div>
-            <div class="form-row">
-              ${fieldRow('Country', `<input type="text" id="s-ig-country" value="${escHtml(s.ig_country || 'GE')}" maxlength="2" class="mono"/>`)}
-              ${fieldRow('Phone code', `<input type="number" id="s-ig-cc" value="${s.ig_country_code ?? 995}"/>`)}
-            </div>
-            <div class="form-row">
-              ${fieldRow('Locale', `<input type="text" id="s-ig-locale" value="${escHtml(s.ig_locale || 'ka_GE')}" class="mono"/>`)}
-              ${fieldRow('Timezone offset (seconds)', `<input type="number" id="s-ig-tzoff" value="${s.ig_timezone_offset ?? 14400}"/>`, 'UTC+4 = 14400 (Tbilisi).')}
-            </div>
-            ${fieldRow('Proxy <span class="muted">(optional residential)</span>', `<input type="text" id="s-ig-proxy" value="${escHtml(s.ig_proxy || '')}" placeholder="http://user:pass@host:port" class="mono"/>`, 'A residential proxy in Georgia further lowers block risk. Leave empty to use this PC.')}
-            <div class="form-row">
-              ${fieldRow('Delay between actions (s)', `<div class="row"><input type="number" step="0.5" id="s-ig-dmin" value="${s.ig_delay_min ?? 1.5}" style="flex:1"/><span class="muted">–</span><input type="number" step="0.5" id="s-ig-dmax" value="${s.ig_delay_max ?? 4}" style="flex:1"/></div>`)}
-              ${fieldRow('Poll every (min)', `<input type="number" id="s-ig-poll" value="${s.ig_poll_minutes ?? 5}" min="2"/>`)}
-            </div>
-            <div class="form-row">
-              ${fieldRow('Quiet hours', `<div class="row"><input type="number" id="s-ig-qstart" value="${s.ig_quiet_start ?? 1}" min="0" max="23" style="flex:1"/><span class="muted">to</span><input type="number" id="s-ig-qend" value="${s.ig_quiet_end ?? 7}" min="0" max="23" style="flex:1"/></div>`, 'No posts or polling during these local hours.')}
-              ${fieldRow('Post time jitter (min)', `<input type="number" id="s-ig-jitter" value="${s.ig_post_jitter_min ?? 20}" min="0" max="120"/>`, 'Randomizes each scheduled post so it never fires at exactly HH:MM:00.')}
-            </div>
-          </details>
-        </div>
-
-        <div id="ig-graph-box" style="display:${s.instagram_backend==='private'?'none':'block'};margin-top:10px;border-top:1px solid var(--b1);padding-top:10px">
-          <div class="help" style="margin-bottom:8px"><b>Official API</b> — needs a Meta developer app. Skip this if you use direct login.</div>
-        ${fieldRow('Page access token', secretInput('s-ig-token', s.instagram_access_token_set, 'EAABs…'))}
-        ${fieldRow('Business account ID', `<div class="row"><input type="text" id="s-ig-user-id" value="${escHtml(s.instagram_user_id || '')}" placeholder="17841400000000000" style="flex:1"/><button class="btn btn-sm" onclick="detectIgAccount()">Auto-detect</button></div><div id="ig-detect-result" class="help">Paste the token, save, then Auto-detect fills the ID.</div>`)}
-        ${fieldRow('Instagram username <span class="muted">(display only)</span>', `<input type="text" id="s-instagram" value="${escHtml(s.instagram_username || '')}" placeholder="@yourstore"/>`)}
-        ${fieldRow('Public app URL <span class="muted">(optional)</span>', `<input type="text" id="s-public-url" value="${escHtml(s.public_base_url || '')}" placeholder="https://dropos.example.com"/>`, 'Only if this server is reachable from the internet (hosting or tunnel). Needed for the webhook (auto-reply / inbox) and used as an image proxy.')}
-        </div>
-        <details class="adv"><summary>How to get the token (one time)</summary>
-          <ol class="steps">
-            <li>developers.facebook.com → your app → add product <b>Instagram Graph API</b></li>
-            <li>Graph API Explorer → generate a token with <code>instagram_basic</code>, <code>instagram_content_publish</code>, <code>pages_read_engagement</code> (+ <code>instagram_manage_comments</code>, <code>instagram_manage_messages</code> for auto-reply)</li>
-            <li>Extend it to a long-lived token (Access Token Debugger → Extend)</li>
-            <li>Paste it above, Save, click Auto-detect</li>
-          </ol>
-        </details>
-        </details>
-      </div>
+      ${s.legacy_instagram ? legacyInstagramPanel(s) : ''}
     </div>`;
 }
 
-// The easy path: one button, Instagram's own approval page, no password or token.
-function igConnectBox(s) {
-  const o = s.instagram_oauth || {};
-  const appSetup = (open) => `
-    <details class="adv" ${open ? 'open' : ''}><summary>App setup — one time, by the DropOS owner</summary>
-      <div class="help" style="margin-bottom:8px">Create a Meta app, add the <b>Instagram</b> product and choose <b>API setup with Instagram login</b>. Paste its two values here and register the address below as the redirect URL. After that, connecting is one button and nobody pastes a token again.</div>
-      ${fieldRow('Instagram app ID', `<input type="text" id="s-ig-app-id" value="${escHtml(s.instagram_app_id || '')}" placeholder="1234567890123456" class="mono" autocomplete="off"/>`)}
-      ${fieldRow('Instagram app secret', secretInput('s-ig-app-secret', s.instagram_app_secret_set, 'from the same screen'), 'Also verifies the comment and message notifications Instagram sends.')}
-      ${fieldRow('Redirect URL to register in the Meta app', `<input type="text" readonly value="${escHtml(o.redirect_uri || '')}" class="mono" onclick="this.select()"/>`, o.https ? '' : 'Instagram only accepts an <b>https</b> address. Put DropOS behind HTTPS (hosting or a tunnel) and set <i>Public app URL</i> below under Other connection methods → Official API.')}
-    </details>`;
+function igConnectBox(o) {
   if (o.connected) return `
-    <div class="hint ok" style="margin-bottom:12px">
-      <b>Connected as @${escHtml(o.username || '')}</b> through Instagram's own login. The connection renews itself${o.expires_at ? ` (valid until ${escHtml(fmtDate(o.expires_at))}, then renewed)` : ''} — nothing is needed from you.
+    <div class="hint ok">
+      <b>Connected as @${escHtml(o.username || '')}</b>
       ${(o.missing_permissions || []).length ? `<div class="warn-txt" style="margin-top:6px">Some permissions were not granted, so posting or replies may not work. Reconnect and leave every box ticked.</div>` : ''}
       <div class="row" style="margin-top:8px">
         <button class="btn btn-sm" onclick="igConnect(this)">Reconnect</button>
         <button class="btn btn-sm btn-danger-ghost" onclick="igDisconnect()">Disconnect</button>
       </div>
-    </div>${appSetup(false)}`;
-  if (!o.ready) return `
-    <div class="hint info" style="margin-bottom:12px"><b>One-click connect is almost ready.</b> It needs a one-time setup by whoever runs DropOS (below). Shop owners never see this step: for them it is one button.</div>
-    ${appSetup(true)}`;
+    </div>`;
+  if (!o.ready) return `<div class="hint info">Instagram is not set up on this DropOS yet.</div>`;
   return `
-    <div class="card-sm" style="margin-bottom:12px">
-      ${o.needs_reconnect ? `<div class="warn-txt" style="margin-bottom:8px">Instagram access was removed or has expired. One press reconnects it.</div>` : ''}
+    <div class="card-sm">
+      ${o.needs_reconnect ? `<div class="warn-txt" style="margin-bottom:8px">Instagram access was removed or has expired. Press the button to connect again.</div>` : ''}
       <button class="btn btn-primary" style="width:100%;padding:11px 14px;font-size:14px" onclick="igConnect(this)">Connect Instagram</button>
-      <div class="help" style="margin-top:8px">You log in on Instagram's own page and press Allow — DropOS never sees your password. The account has to be a professional one (Business or Creator): a free switch in Instagram → Settings → Account type and tools.</div>
-    </div>${appSetup(false)}`;
+      <div class="help" style="margin-top:8px">You approve on Meta's own page. DropOS never sees your password. The account has to be a professional one (Business or Creator).</div>
+    </div>`;
 }
 
 async function igConnect(btn) {
   const label = btn ? btn.textContent : '';
   if (btn) { btn.disabled = true; btn.textContent = 'Opening Instagram…'; }
   try {
-    // keep an app ID / secret typed a moment ago
-    const id = document.getElementById('s-ig-app-id')?.value?.trim();
-    const secret = document.getElementById('s-ig-app-secret')?.value?.trim();
-    const body = {}; if (id) body.instagram_app_id = id; if (secret) body.instagram_app_secret = secret;
-    if (Object.keys(body).length) await api('/settings', 'PATCH', body);
     const r = await api('/instagram/oauth/start', 'POST', {});
-    if (!r.url) { toast('This is the presentation demo — in the real app Instagram\'s approval page opens here.', 'info', 5000); return; }
+    if (!r.url) { toast('This is the demo. In the real app Meta\'s page opens here.', 'info', 5000); return; }
     window.location.href = r.url;
   } catch(e) {
   } finally { if (btn) { btn.disabled = false; btn.textContent = label; } }
 }
 async function igDisconnect() {
-  if (!confirm('Disconnect Instagram? Posting goes back to simulated until you connect again.')) return;
+  if (!confirm('Disconnect Instagram? Messages and posting stop until you connect again.')) return;
   try { await api('/instagram/oauth/disconnect', 'POST', {}); toast('Instagram disconnected', 'info'); refreshStats(); renderSettings(currentTab); } catch(e) {}
 }
 
@@ -274,7 +83,7 @@ function curationPanel(s) {
       <div class="card">
         <div class="card-hd"><h3>Store persona</h3><span class="muted">rendered into the AI curator prompt</span></div>
         <div class="form-row">
-          ${fieldRow('Store name', `<input type="text" id="s-store-name" value="${escHtml(s.store_name || '')}" placeholder="Tskvili"/>`)}
+          ${fieldRow('Store name', `<input type="text" id="s-store-name" value="${escHtml(s.store_name || '')}" placeholder="My shop"/>`)}
           ${fieldRow('Sell price range (₾)', `<div class="row"><input type="number" id="s-price-min" value="${s.sell_price_min ?? 40}" min="0" step="1"/><span class="muted">–</span><input type="number" id="s-price-max" value="${s.sell_price_max ?? 119}" min="0" step="1"/></div>`)}
         </div>
         ${fieldRow('Target audience', `<input type="text" id="s-audience" value="${escHtml(s.target_audience || '')}" placeholder="Gen-Z couples in Georgia (ages 16–26)…"/>`)}
@@ -351,7 +160,6 @@ function automationPanel(s) {
 
       <div class="card wide">
         <div class="card-hd"><h3>Answer comments &amp; DMs</h3><span class="muted">first matching rule wins · empty keywords = always</span></div>
-        <div class="hint info">Needs a public HTTPS URL (Settings → Connections → Public app URL) and the webhook registered in your Meta app. Webhook URL: <code>${escHtml((s.public_base_url || window.location.origin).replace(/\/$/, ''))}/api/instagram/webhook</code> · verify token below.</div>
         <div class="two">
           <div>
             <label class="check"><input type="checkbox" id="s-autoreply-enabled" ${s.instagram_auto_reply_enabled ? 'checked' : ''}/> Reply to comments</label>
@@ -365,7 +173,6 @@ function automationPanel(s) {
           </div>
         </div>
         <div class="form-row" style="margin-top:14px">
-          ${fieldRow('Webhook verify token', `<input type="text" id="s-webhook-token" value="${escHtml(s.instagram_webhook_token || 'dropos_webhook_secret')}" class="mono"/>`)}
           ${fieldRow('Order-intent words <span class="muted">(flag as possible order in Inbox)</span>', `<input type="text" id="s-lead-keywords" value="${escHtml((s.lead_keywords || []).join(', '))}"/>`)}
         </div>
         <details class="adv"><summary>Reply log</summary><div id="reply-log-list" class="help">Loading…</div></details>
@@ -375,32 +182,85 @@ function automationPanel(s) {
 
 // ── Advanced ─────────────────────────────────────────────────────────────────
 function advancedPanel(s) {
+  const r = s.runtime;
+  const providers = { gemini: 'Gemini', groq: 'Groq', claude: 'Claude', openai: 'OpenAI' };
   return `
     <div class="settings-grid">
-      <div class="card">
-        <div class="card-hd"><h3>Google Sheets backup</h3><span class="muted">optional</span></div>
-        ${fieldRow('Spreadsheet ID', `<input type="text" id="s-sheets-id" value="${escHtml(s.google_sheets_id || '')}" placeholder="1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgVE2upms"/>`, 'From the sheet URL after /d/')}
-        ${fieldRow('Service-account JSON path <span class="muted">(optional)</span>', `<input type="text" id="s-sheets-creds" value="${escHtml(s.google_sheets_credentials || '')}" placeholder="/path/to/service-account.json"/>`, 'Or set <code>GOOGLE_SERVICE_ACCOUNT_JSON</code> in .env.')}
-        <div class="row"><button class="btn btn-sm" onclick="backupToSheets()">Backup now</button><button class="btn btn-sm" onclick="restoreFromSheets()">Restore</button><button class="btn btn-sm" onclick="exportToSheets()">Export approved</button></div>
-      </div>
+      ${r ? `
       <div class="card">
         <div class="card-hd"><h3>This installation</h3></div>
         <div class="kv-list">
-          <div><span>Database</span><b>${s.runtime?.embedded_db ? 'embedded PostgreSQL (data/pg)' : 'external PostgreSQL'}</b></div>
-          <div><span>Data directory</span><b class="mono">${escHtml(s.runtime?.data_dir || '—')}</b></div>
-          <div><span>Mode</span><b>${s.runtime?.production ? 'production' : 'development'} ${s.runtime?.production ? '' : `· <a href="/docs" target="_blank">API docs</a>`}</b></div>
-          <div><span>Image storage</span><b>${s.image_storage_set ? 'Supabase' : 'none (supplier CDN)'}</b></div>
+          <div><span>Database</span><b>${r.embedded_db ? 'embedded PostgreSQL (data/pg)' : 'external PostgreSQL'}</b></div>
+          <div><span>Data directory</span><b class="mono">${escHtml(r.data_dir || '')}</b></div>
+          <div><span>Mode</span><b>${r.production ? 'production' : 'development'} ${r.production ? '' : `· <a href="/docs" target="_blank">API docs</a>`}</b></div>
+          <div><span>Image storage</span><b>${r.image_storage_set ? 'Supabase' : 'none (supplier CDN)'}</b></div>
           <div><span>Version</span><b>${APP_VERSION}</b></div>
         </div>
-        <div class="help">Back up by copying the data directory (and <code>.env</code>). Keys pasted here are stored in the database.</div>
-        <div class="row" style="margin-top:10px"><button class="btn btn-sm" onclick="logout()">Sign out</button></div>
+        ${Object.entries(providers).map(([id, name]) => `
+        <div class="kv" style="margin-top:8px"><span>${name}</span>${statusChip(r.providers?.[id], 'Set')}<button class="btn btn-sm" id="test-${id}-btn" onclick="testApiKey('${id}')" ${r.providers?.[id] ? '' : 'disabled'}>Test</button></div>
+        <div id="${id}-test-result" class="help" style="display:none"></div>`).join('')}
+        <div class="help">Keys are set in <code>.env</code> on the server.</div>
       </div>
+      <div class="card">
+        <div class="card-hd"><h3>Writer model</h3></div>
+        ${fieldRow('Used for captions and keywords', `<select id="s-content-provider">${[['auto', 'Best available'], ['claude', 'Claude'], ['openai', 'OpenAI'], ['gemini', 'Gemini'], ['groq', 'Groq']]
+          .map(([v, l]) => `<option value="${v}" ${(s.content_provider || 'auto') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
+        ${fieldRow('Gemini model', `<input type="text" id="s-gemini-model" value="${escHtml(s.gemini_model || '')}" class="mono"/>`)}
+        ${fieldRow('Claude model', `<input type="text" id="s-anthropic-model" value="${escHtml(s.anthropic_model || '')}" class="mono"/>`)}
+        ${fieldRow('OpenAI model', `<input type="text" id="s-openai-model" value="${escHtml(s.openai_model || '')}" class="mono"/>`)}
+      </div>
+      <div class="card">
+        <div class="card-hd"><h3>Product source</h3></div>
+        ${fieldRow('Platform', `<select id="s-cssbuy-source">${[['1688', '1688'], ['taobao', 'Taobao'], ['both', 'Both']]
+          .map(([v, l]) => `<option value="${v}" ${String(s.cssbuy_source || '1688') === v ? 'selected' : ''}>${l}</option>`).join('')}</select>`)}
+        <label class="check"><input type="checkbox" id="s-local-only" ${s.local_scraping_only ? 'checked' : ''}/> Store data here, search from another computer only</label>
+        ${fieldRow('Upload token', secretInput('s-ingest-token', s.ingest_api_token_set, 'a private random token'), 'Used by <code>local_scrape_upload.py</code>.')}
+      </div>
+      <div class="card">
+        <div class="card-hd"><h3>Google Sheets backup</h3><span class="muted">optional</span></div>
+        ${fieldRow('Spreadsheet ID', `<input type="text" id="s-sheets-id" value="${escHtml(s.google_sheets_id || '')}"/>`, 'From the sheet URL after /d/')}
+        <div class="row"><button class="btn btn-sm" onclick="backupToSheets()">Backup now</button><button class="btn btn-sm" onclick="restoreFromSheets()">Restore</button><button class="btn btn-sm" onclick="exportToSheets()">Export approved</button></div>
+      </div>` : ''}
       <div class="card danger">
         <div class="card-hd"><h3>Danger zone</h3></div>
-        <p class="help">Permanently delete all products, scans and history. Settings are kept.</p>
-        <button class="btn btn-sm btn-danger" onclick="resetDatabase()">Reset database</button>
+        <p class="help">Permanently delete all products, scans and history of this shop. Settings are kept.</p>
+        <button class="btn btn-sm btn-danger" onclick="resetDatabase()">Delete all products</button>
       </div>
     </div>`;
+}
+
+// ── Account ──────────────────────────────────────────────────────────────────
+function accountPanel(me) {
+  const owner = me.workspace?.id === 1;
+  return `
+    <div class="settings-grid">
+      <div class="card">
+        <div class="card-hd"><h3>Account</h3></div>
+        <div class="kv-list">
+          <div><span>Shop</span><b>${escHtml(me.workspace?.name || '')}</b></div>
+          <div><span>Email</span><b>${escHtml(me.email || '')}</b></div>
+        </div>
+        <div class="row" style="margin-top:12px"><button class="btn btn-sm" onclick="logout()">Log out</button></div>
+      </div>
+      ${owner ? '' : `
+      <div class="card danger">
+        <div class="card-hd"><h3>Delete account</h3></div>
+        <p class="help">Deletes your shop, products, messages and Instagram connection. This cannot be undone.</p>
+        <form onsubmit="deleteAccount(event)">
+          ${fieldRow('Your password', `<input type="password" id="delete-password" required autocomplete="current-password"/>`)}
+          <button class="btn btn-sm btn-danger" type="submit">Delete my account</button>
+        </form>
+      </div>`}
+    </div>`;
+}
+async function deleteAccount(ev) {
+  ev.preventDefault();
+  if (!confirm('Delete your shop and everything in it?')) return;
+  try {
+    await api('/auth/delete-account', 'POST', { password: document.getElementById('delete-password').value });
+    toast('Your account was deleted', 'success');
+    logout(false);
+  } catch(e) {}
 }
 
 // ── Save ─────────────────────────────────────────────────────────────────────
@@ -413,9 +273,8 @@ async function saveSettings() {
   const data = {};
   // text / numeric (only when the input exists)
   const txt = { 's-store-name': 'store_name', 's-audience': 'target_audience', 's-niche': 'niche', 's-examples': 'example_products',
-    's-instagram': 'instagram_username', 's-ig-user-id': 'instagram_user_id', 's-public-url': 'public_base_url', 's-ig-app-id': 'instagram_app_id',
-    's-cssbuy-user': 'cssbuy_username', 's-cssbuy-source': 'cssbuy_source', 's-sheets-id': 'google_sheets_id',
-    's-post-tz': 'post_timezone', 's-webhook-token': 'instagram_webhook_token', 's-gemini-model': 'gemini_model',
+    's-cssbuy-source': 'cssbuy_source', 's-sheets-id': 'google_sheets_id',
+    's-post-tz': 'post_timezone', 's-gemini-model': 'gemini_model',
     's-content-provider': 'content_provider', 's-anthropic-model': 'anthropic_model', 's-openai-model': 'openai_model',
     's-ig-backend': 'instagram_backend', 's-igp-user': 'ig_private_username',
     's-ig-country': 'ig_country', 's-ig-locale': 'ig_locale', 's-ig-proxy': 'ig_proxy' };
@@ -442,11 +301,7 @@ async function saveSettings() {
   if (has('reply-rules-list')) data.instagram_reply_rules = _collectReplyRules();
   if (has('dm-rules-list')) data.instagram_dm_rules = _collectDmRules();
   // secrets: only when typed
-  const secrets = { 's-gemini': 'gemini_key', 's-groq': 'groq_key', 's-clipdrop': 'clipdrop_key', 's-ig-token': 'instagram_access_token',
-    's-anthropic': 'anthropic_key', 's-openai': 'openai_key', 's-igp-pass': 'ig_private_password',
-    's-igp-sid': 'ig_session_id',
-    's-ig-app-secret': 'instagram_app_secret', 's-cssbuy-pass': 'cssbuy_password', 's-captcha-key': 'captcha_2captcha_key',
-    's-ingest-token': 'ingest_api_token', 's-sheets-creds': 'google_sheets_credentials' };
+  const secrets = { 's-ingest-token': 'ingest_api_token', 's-igp-pass': 'ig_private_password', 's-igp-sid': 'ig_session_id' };
   for (const [id, key] of Object.entries(secrets)) { const v = g(id)?.value?.trim(); if (v) data[key] = v; }
   try {
     await api('/settings', 'PATCH', data);
@@ -497,126 +352,6 @@ async function resetDatabase() {
   if (!confirm('Final confirmation: wipe the entire catalog?')) return;
   try { const res = await api('/admin/reset-database', 'POST'); if (res.ok) { toast('Database reset', 'success'); refreshStats(); navigate('home'); } } catch(e) {}
 }
-function igBrowserStatusLine(st) {
-  if (!st) return 'Not checked yet — tick the box, Save, then “Check browser session”.';
-  if (st.status === 'ok') return `✓ Browser session live${st.username ? ` as @${escHtml(st.username)}` : ''}${st.last_post_at ? ` · last post ${relTime(st.last_post_at)}` : ''}`;
-  if (st.status === 'needs_login') return `⚠ ${escHtml(st.error || 'The automation browser is not signed in')} — paste a fresh sessionid above and press “Check browser session”.`;
-  if (st.error) return `✗ ${escHtml(st.error)}`;
-  return st.profile_saved ? 'Profile saved — press “Check browser session”.' : 'Not checked yet — tick the box, Save, then “Check browser session”.';
-}
-async function igBrowserCheck(btn) {
-  if (btn) { btn.disabled = true; btn.textContent = 'Opening browser…'; }
-  const el = document.getElementById('igb-status');
-  try {
-    // persist the cookie + toggles first so the backend uses what is on screen
-    const body = { ig_browser_enabled: !!document.getElementById('s-igb-enabled')?.checked,
-                   ig_browser_headed:  !!document.getElementById('s-igb-headed')?.checked };
-    const sid = document.getElementById('s-igp-sid')?.value?.trim();
-    if (sid) body.ig_session_id = sid;
-    await api('/settings', 'PATCH', body);
-    const r = await api('/instagram/browser/check', 'POST');
-    if (el) { el.className = 'help ' + (r.ok ? 'ok-txt' : 'err-txt'); el.innerHTML = igBrowserStatusLine(r.state); }
-    if (r.ok) { toast('Instagram browser session live', 'success'); refreshStats(); }
-    else toast(r.error || 'Not signed in', 'error');
-  } catch(e) {
-    if (el) { el.className = 'help err-txt'; el.textContent = `✗ ${e.message || 'Check failed'}`; }
-  } finally { if (btn) { btn.disabled = false; btn.textContent = 'Check browser session'; } }
-}
-async function igBrowserLoginWindow(btn) {
-  if (btn) { btn.disabled = true; btn.textContent = 'Opening…'; }
-  const el = document.getElementById('igb-status');
-  try {
-    await api('/settings', 'PATCH', { ig_browser_enabled: true, ig_browser_headed: true });
-    await api('/instagram/browser/login-window', 'POST');
-    if (el) { el.className = 'help'; el.textContent = 'A browser window opened — sign in to Instagram there, then press “Check browser session”.'; }
-    toast('Sign in inside the browser window that opened', 'success');
-  } catch(e) {
-    if (el) { el.className = 'help err-txt'; el.textContent = `✗ ${e.message || 'Could not open the browser'}`; }
-  } finally { if (btn) { btn.disabled = false; btn.textContent = 'Open login window'; } }
-}
-async function igBrowserReset() {
-  if (!confirm('Delete the automation browser profile? It will be re-seeded from the sessionid cookie.')) return;
-  try { const r = await api('/instagram/browser/reset', 'POST');
-    const el = document.getElementById('igb-status');
-    if (el) el.innerHTML = igBrowserStatusLine(r.state);
-    toast('Browser profile cleared', 'success');
-  } catch(e) { toast(e.message || 'Reset failed', 'error'); }
-}
-function igPrivateStatusLine(st) {
-  if (!st) return 'Not logged in yet — save the credentials, then “Log in now”.';
-  if (st.status === 'ok') {
-    let extra = '';
-    if (st.last_poll_at) extra += ` · last checked ${relTime(st.last_poll_at)}`;
-    if (st.post_block_until && new Date(st.post_block_until) > new Date()) extra += ` · ⚠ posting paused until ${fmtDate(st.post_block_until)}`;
-    else if (st.backoff_until && new Date(st.backoff_until) > new Date()) extra += ` · cooling down until ${fmtDate(st.backoff_until)}`;
-    return `✓ Logged in as @${escHtml(st.username)}${extra}`;
-  }
-  if (st.challenge) {
-    const native = /native challenge|not handled by challenge_code_handler/i.test(st.error || '');
-    return native
-      ? `⚠ Instagram is blocking this login with a checkpoint that has no code to enter. Use <b>“Sign in with a session cookie”</b> above — paste the <span class="mono">sessionid</span> from a browser where you are already logged in. <span class="muted">${escHtml(st.error || '')}</span>`
-      : `⚠ Instagram wants to confirm this login — approve it in the Instagram app (or enter the emailed/SMS code above), then press “Log in now”. <span class="muted">${escHtml(st.error || '')}</span>`;
-  }
-  if (st.error) return `✗ ${escHtml(st.error)}`;
-  return 'Not logged in yet — save the credentials, then “Log in now”.';
-}
-
-async function igPrivateLogin(btn) {
-  if (btn) { btn.disabled = true; btn.textContent = 'Logging in…'; }
-  const el = document.getElementById('igp-status');
-  try {
-    // save typed credentials first so the backend has them
-    const u = document.getElementById('s-igp-user')?.value?.trim();
-    const p = document.getElementById('s-igp-pass')?.value?.trim();
-    const sid = document.getElementById('s-igp-sid')?.value?.trim();
-    const body = {};
-    if (u) body.ig_private_username = u;
-    if (p) body.ig_private_password = p;
-    if (sid) body.ig_session_id = sid;
-    if (Object.keys(body).length) await api('/settings', 'PATCH', body);
-    const code = document.getElementById('s-igp-code')?.value?.trim() || null;
-    const r = await api('/instagram/private/login', 'POST', { verification_code: code });
-    if (el) { el.className = 'help ok-txt'; el.textContent = `✓ Logged in as @${r.state.username}`; }
-    toast('Instagram connected (direct login)', 'success');
-    refreshStats();
-  } catch(e) {
-    if (el) {
-      const msg = e.message || 'Login failed';
-      const native = /native challenge|not handled by challenge_code_handler/i.test(msg);
-      el.className = 'help err-txt';
-      el.textContent = native
-        ? `✗ ${msg} — this checkpoint has no code: paste the sessionid cookie in the section above and press “Log in now” again.`
-        : `✗ ${msg} — if Instagram asked to confirm, approve it in the app or enter the code, then retry.`;
-    }
-  } finally { if (btn) { btn.disabled = false; btn.textContent = 'Log in now'; } }
-}
-async function igPrivatePoll(btn) {
-  if (btn) { btn.disabled = true; btn.textContent = 'Checking…'; }
-  try {
-    const r = await api('/instagram/private/poll', 'POST', {});
-    const s2 = r.stats || {};
-    toast(r.ok ? `Checked: ${s2.new || 0} new message${(s2.new||0)===1?'':'s'} (${s2.comments_seen||0} comments, ${s2.dms_seen||0} DMs seen)` : `Problem: ${s2.error || 'unknown'}`, r.ok ? 'success' : 'error', 5000);
-    refreshStats();
-  } catch(e) {
-  } finally { if (btn) { btn.disabled = false; btn.textContent = 'Check messages now'; } }
-}
-async function igPrivateReset() {
-  try { await api('/instagram/private/reset', 'POST', {}); toast('Session cleared — log in again when ready', 'info'); renderSettings(currentTab); } catch(e) {}
-}
-
-async function detectIgAccount() {
-  const el = document.getElementById('ig-detect-result'); el.className = 'help'; el.textContent = 'Detecting…';
-  const token = document.getElementById('s-ig-token')?.value?.trim();
-  if (token) await api('/settings', 'PATCH', { instagram_access_token: token }).catch(() => {});
-  else if (!settingsData.instagram_access_token_set) { el.className = 'help err-txt'; el.textContent = 'Paste your Page access token first.'; return; }
-  try {
-    const res = await api('/instagram/accounts', 'GET');
-    const found = (res.accounts || []).filter(a => a.instagram_business_account_id);
-    if (!found.length) { el.className = 'help err-txt'; el.textContent = 'No Instagram Business account found. Make sure the account is Business/Creator and linked to a Facebook Page.'; return; }
-    document.getElementById('s-ig-user-id').value = found[0].instagram_business_account_id;
-    el.className = 'help ok-txt'; el.textContent = `Found: ${found[0].page_name} → ${found[0].instagram_business_account_id}` + (found.length > 1 ? ` (${found.length - 1} more — change manually if needed)` : '') + '. Click Save.';
-  } catch(e) { el.className = 'help err-txt'; el.textContent = `Error: ${e.message || e}`; }
-}
 async function triggerScheduledScan() {
   try {
     const res = await api('/scheduler/trigger', 'POST', {});
@@ -636,12 +371,9 @@ async function restoreFromSheets() {
 async function testApiKey(provider) {
   const btn = document.getElementById(`test-${provider}-btn`); const resultEl = document.getElementById(`${provider}-test-result`);
   if (!btn || !resultEl) return;
-  const inputIds = { gemini: 's-gemini', groq: 's-groq', claude: 's-anthropic', openai: 's-openai' };
-  const typedKey = document.getElementById(inputIds[provider] || 's-gemini')?.value?.trim() || '';
   btn.disabled = true; btn.textContent = 'Testing…'; resultEl.style.display = 'block'; resultEl.className = 'help'; resultEl.textContent = 'Connecting…';
   try {
-    const body = { provider }; if (typedKey) body.key = typedKey;
-    const res = await api('/ai/test', 'POST', body);
+    const res = await api('/ai/test', 'POST', { provider });
     if (res.ok) { resultEl.className = 'help ok-txt'; resultEl.textContent = `✓ ${res.model || provider} working — ${res.latency_ms || '?'} ms`; }
     else { resultEl.className = 'help err-txt'; resultEl.textContent = `✗ ${res.error || 'Connection failed'}`; }
   } catch(e) { resultEl.className = 'help err-txt'; resultEl.textContent = `✗ ${e.message || 'Request failed'}`; }

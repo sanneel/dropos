@@ -3,7 +3,7 @@
 const STAGE_ICON = { scan: 'st_scan', score: 'st_score', approve: 'st_approve', clean: 'st_clean', post: 'st_post', reply: 'st_reply' };
 const STAGE_SETTING = { scan: 'auto_scan_enabled', approve: 'auto_approve_enabled', clean: 'auto_clean_images', post: 'post_schedule_enabled' };
 const STAGE_HELP = {
-  scan:    'Scrapes CSSBuy (1688 / Taobao) with your saved keywords on a schedule.',
+  scan:    'Searches 1688 and Taobao with your saved keywords on a schedule.',
   score:   'Every scraped product is scored by Gemini vision against your store persona. Always on.',
   approve: 'Winners above the threshold skip the review queue and go straight to the post queue.',
   clean:   'Photos with Chinese text / watermarks are cleaned with Clipdrop before posting.',
@@ -135,7 +135,7 @@ function stageCard(s, i, master) {
         <span class="stage-today" title="today">${s.today ?? 0} today</span>
         ${extra.length ? `<span class="stage-extra">${escHtml(extra.join(' · '))}</span>` : ''}
       </div>
-      ${!s.ready ? `<button class="stage-fix" onclick="event.stopPropagation();navigate('settings','connections')">${escHtml(s.blockers[0] || 'Configure')}</button>` : ''}
+      ${!s.ready ? `<button class="stage-fix" onclick="event.stopPropagation();navigate('settings','instagram')">${escHtml(s.blockers[0] || 'Configure')}</button>` : ''}
     </div>`;
 }
 

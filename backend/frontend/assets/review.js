@@ -89,18 +89,18 @@ async function loadTextEdit(append = false) {
 }
 function renderTextEditGrid() {
   const body = document.getElementById('review-body'); if (!body) return;
-  const hasClip = !!settingsData.clipdrop_key_set;
+  const hasClip = !!settingsData.features?.photo_cleaning;
   if (!textEditProducts.length) {
     body.innerHTML = emptyState('文', 'No photos need cleaning', hasClip
       ? 'Approved products whose photo has Chinese text land here. With Autopilot on, Clipdrop cleans them automatically.'
-      : 'Approved products whose photo has Chinese text land here. Add a Clipdrop key in Settings → Connections to clean them in one click.');
+      : 'Approved products whose photo has Chinese text land here.');
     return;
   }
   const canMore = textEditProducts.length < textEditTotal;
   body.innerHTML = `
     <div class="toolbar">
       <div class="toolbar-l"><span class="toolbar-count"><b>${textEditTotal}</b> photos with Chinese text</span>
-        ${hasClip ? '' : `<span class="chip v-text">Clipdrop key missing — <a href="#" onclick="navigate('settings','connections');return false">add it</a></span>`}</div>
+        ${hasClip ? '' : `<span class="chip v-text">Photo cleaning is not set up</span>`}</div>
       <div class="toolbar-r">
         ${hasClip ? `<button class="btn btn-sm btn-green" onclick="batchCleanImages(this)">Clean all visible</button>` : ''}
         <button class="btn btn-sm" onclick="selectAll()">Select visible</button>

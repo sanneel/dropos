@@ -1,11 +1,12 @@
 import asyncio
 import asyncpg
 import os
+import sys
 from dotenv import load_dotenv
 
 load_dotenv()
 
-async def clear_database():
+async def clear_database(workspace_id: int):
     db_url = os.getenv("DATABASE_URL")
     if not db_url:
         print("Error: DATABASE_URL not found in environment.")
@@ -25,15 +26,15 @@ async def clear_database():
     try:
         for table in tables:
             print(f"Clearing table: {table}...")
-            # We use CASCADE to handle any foreign key relationships if they exist
-            await conn.execute(f"TRUNCATE TABLE {table} CASCADE;")
+            await conn.execute(f"DELETE FROM {table} WHERE workspace_id=$1", workspace_id)
         
-        print("\nSuccess! All product data, jobs, and logs have been erased.")
-        print("Your backoffice should now be empty.")
+        print(f"\nSuccess! All product data, jobs and logs of workspace {workspace_id} have been erased.")
     except Exception as e:
         print(f"An error occurred: {e}")
     finally:
         await conn.close()
 
 if __name__ == "__main__":
-    asyncio.run(clear_database())
+    if len(sys.argv) != 2 or not sys.argv[1].isdigit():
+        sys.exit("Usage: python clear_db.py WORKSPACE_ID")
+    asyncio.run(clear_database(int(sys.argv[1])))

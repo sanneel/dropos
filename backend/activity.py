@@ -37,4 +37,4 @@ async def record(kind: str, message: str, *, product_id: Optional[int] = None,
     try:
         await _db.log_activity(kind, message, product_id=product_id, level=level, meta=meta)
     except Exception as exc:  # never break the caller
-        log.debug("activity.record failed: %s", exc)
+        log.warning("activity.record failed: %s", type(exc).__name__)

@@ -12,20 +12,13 @@ async function renderInbox() {
   _inboxItems = data.items || [];
   const counts = data.counts || {};
   const ig = !!settingsData.instagram_connected;
-  const priv = settingsData.instagram_mode === 'private';
-  const publicUrl = /^https:/.test(settingsData.public_base_url || '');
   let list = _inboxItems;
   if (inboxFilter === 'leads') list = list.filter(i => i.is_lead);
 
   const chip = (id, label, n) => `<button class="fchip ${inboxFilter === id ? 'active' : ''}" onclick="inboxFilter='${id}';renderInbox()">${label}${n ? ` <b>${n}</b>` : ''}</button>`;
   el.innerHTML = `
-    ${priv ? `<div class="hint ok">Direct login is reading your comments &amp; DMs every ${settingsData.ig_poll_minutes || 5} minutes — no Meta account needed. <a href="#" onclick="igPrivatePoll(this);return false">Check now</a>.</div>`
-    : (!ig || !publicUrl) ? `<div class="hint ${!ig ? 'warn' : 'info'}">
-      ${!ig ? 'Instagram is not connected, so nothing can arrive here yet. Easiest fix: <b>direct login</b> (username + password, no Meta account) in Settings → Connections. ' : ''}
-      ${ig && !publicUrl ? 'The official API webhook needs a <b>public HTTPS</b> URL — or switch to direct login, which polls instead. ' : ''}
-      <a href="#" onclick="navigate('settings','connections');return false">Settings → Connections</a>
-      · <a href="#" onclick="simulateInbox();return false">send a test message</a> to see how it works.
-    </div>` : ''}
+    ${ig ? '' : `<div class="hint warn">Instagram is not connected, so messages cannot arrive yet. <a href="#" onclick="navigate('settings','instagram');return false">Connect Instagram</a>
+      or <a href="#" onclick="simulateInbox();return false">send a test message</a>.</div>`}
     <div class="toolbar">
       <div class="toolbar-l">${chip('open', 'Open', counts.open)}${chip('leads', 'Possible orders', counts.leads)}${chip('all', 'All', counts.total)}</div>
       <div class="toolbar-r"><span class="muted">Lead words: ${escHtml((settingsData.lead_keywords || []).slice(0, 6).join(', '))}… <a href="#" onclick="navigate('settings','automation');return false">edit</a></span></div>

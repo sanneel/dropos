@@ -17,7 +17,6 @@ Settings used:
 import asyncio
 import logging
 import random
-from typing import Callable, Coroutine
 
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.triggers.cron import CronTrigger
@@ -25,32 +24,29 @@ from apscheduler.triggers.cron import CronTrigger
 log = logging.getLogger(__name__)
 
 
-def create_posting_scheduler(get_settings_fn: Callable[[], Coroutine]) -> AsyncIOScheduler:
-    """Create an APScheduler that posts approved products at peak hours.
-
-    Args:
-        get_settings_fn: Async callable that returns the current settings dict.
-                         (Pass main.py's `_settings` function.)
-
-    Returns:
-        Configured AsyncIOScheduler, not yet started.
-        Call `.start()` in your app lifespan.
-    """
+def create_posting_scheduler() -> AsyncIOScheduler:
+    """Posts approved products of every shop at the times that shop chose. Not yet started."""
     # Import here to avoid circular imports at module level
     from database import db
     import activity
     import autopilot
     import content_ai
     import instagram
-    import instagram_private
+    import shop_settings
+    import workspaces
     from models import ProductStage
+    from tenancy import use_workspace
 
     scheduler = AsyncIOScheduler()
+
+    async def _post_for(workspace_id: int) -> None:
+        with use_workspace(workspace_id):
+            await _post_top_approved()
 
     async def _post_top_approved() -> None:
         """Inner job: grab highest-scoring approved products and post them."""
         try:
-            settings = await get_settings_fn()
+            settings = await shop_settings.load()
 
             if not autopilot.posting_allowed(settings):
                 log.debug("Peak-post: autopilot posting off / Instagram not connected — skipping")
@@ -58,8 +54,8 @@ def create_posting_scheduler(get_settings_fn: Callable[[], Coroutine]) -> AsyncI
 
             # Unofficial-backend safety: never post during quiet hours or an
             # action block. Both backends drive the same account, so both wait.
-            import instagram_private
             if instagram.backend_mode(settings) in ("private", "browser"):
+                import instagram_private
                 if instagram_private.in_quiet_hours(settings):
                     log.info("Peak-post: quiet hours — skipping")
                     return
@@ -74,7 +70,7 @@ def create_posting_scheduler(get_settings_fn: Callable[[], Coroutine]) -> AsyncI
                 wait = random.randint(0, jitter * 60)
                 log.info("Peak-post: jitter %ds before posting", wait)
                 await asyncio.sleep(wait)
-                settings = await get_settings_fn()
+                settings = await shop_settings.load()
 
             posts_per_slot = max(1, int(settings.get("posts_per_slot", 1)))
             max_per_day = max(1, int(float(settings.get("max_posts_per_day") or 2)))
@@ -102,7 +98,7 @@ def create_posting_scheduler(get_settings_fn: Callable[[], Coroutine]) -> AsyncI
                     await db.set_stage(pid, ProductStage.LIVE.value)
                     await db.log_post(pid)
                     if result.post_url:
-                        await db.update_product_fields(pid, {"instagram_url": result.post_url})
+                        await db.update_product_fields(pid, {"instagram_url": result.post_url, "instagram_media_id": result.media_id or ""})
                     log.info(
                         "Peak-post ✓ product_id=%d status=%s", pid, result.status
                     )
@@ -126,9 +122,16 @@ def create_posting_scheduler(get_settings_fn: Callable[[], Coroutine]) -> AsyncI
     # post_timezone are saved in Settings.
 
     async def _init_jobs() -> None:
-        """Called once after the app starts to schedule posting from live settings."""
+        for workspace_id in await workspaces.all_ids():
+            await _plan(workspace_id)
+
+    async def _plan(workspace_id: int) -> None:
+        with use_workspace(workspace_id):
+            await _plan_current(workspace_id)
+
+    async def _plan_current(workspace_id: int) -> None:
         try:
-            settings = await get_settings_fn()
+            settings = await shop_settings.load()
             post_times: list = settings.get("post_times") or ["19:00", "21:00"]
             if isinstance(post_times, str):
                 post_times = [t for t in post_times.split(",") if t.strip()]
@@ -136,7 +139,7 @@ def create_posting_scheduler(get_settings_fn: Callable[[], Coroutine]) -> AsyncI
 
             # Drop previously planned slots so a shorter list does not leave stale jobs
             for job in list(scheduler.get_jobs()):
-                if str(job.id).startswith("peak_post_"):
+                if str(job.id).startswith(f"peak_post_{workspace_id}_"):
                     scheduler.remove_job(job.id)
 
             for i, time_str in enumerate(post_times):
@@ -144,13 +147,14 @@ def create_posting_scheduler(get_settings_fn: Callable[[], Coroutine]) -> AsyncI
                     hour_str, minute_str = time_str.strip().split(":")
                     hour, minute = int(hour_str), int(minute_str)
                     scheduler.add_job(
-                        _post_top_approved,
+                        _post_for,
                         trigger=CronTrigger(
                             hour=hour,
                             minute=minute,
                             timezone=timezone,
                         ),
-                        id=f"peak_post_{i}",
+                        args=[workspace_id],
+                        id=f"peak_post_{workspace_id}_{i}",
                         replace_existing=True,
                         misfire_grace_time=300,  # 5-min grace if server was briefly down
                     )
@@ -167,17 +171,21 @@ def create_posting_scheduler(get_settings_fn: Callable[[], Coroutine]) -> AsyncI
 
     # Store init_jobs so main.py can call it after the DB is ready
     scheduler._dropos_init_jobs = _init_jobs  # type: ignore[attr-defined]
+    scheduler._dropos_plan = _plan  # type: ignore[attr-defined]
 
     return scheduler
 
 
 def get_posting_scheduler_status(scheduler: AsyncIOScheduler | None) -> dict:
-    """Return a simple status dict for the API endpoint."""
+    """The current shop's posting times."""
+    from tenancy import current_workspace
     if not scheduler:
         return {"running": False, "jobs": []}
 
     jobs = []
     for job in scheduler.get_jobs():
+        if not str(job.id).startswith(f"peak_post_{current_workspace()}_"):
+            continue
         next_run = job.next_run_time
         jobs.append({
             "id":       job.id,

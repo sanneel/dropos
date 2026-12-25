@@ -3,12 +3,34 @@ import asyncpg
 import json
 import logging
 import os
+import re
 import sys
+import uuid
 
+from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
+import migrations
+from signing import sign_image
+from tenancy import current_workspace
+
 log = logging.getLogger(__name__)
+
+_TENANT_QUERY = re.compile(
+    r"\b(?:FROM|JOIN|INTO|UPDATE|TRUNCATE)\s+(?:TABLE\s+)?(" + "|".join(migrations.TENANT_TABLES) + r")\b", re.I)
+_WS = re.compile(r":ws\b")
+
+
+def _bind(query: str, args: tuple) -> tuple[str, tuple]:
+    """Fills in `:ws` and refuses shop queries that do not mention it."""
+    if _WS.search(query):
+        return _WS.sub(f"${len(args) + 1}", query), (*args, current_workspace())
+    touched = _TENANT_QUERY.search(query)
+    if touched:
+        raise RuntimeError(f"Query on {touched.group(1)} has no workspace filter")
+    return query, args
+
 
 class Database:
     def __init__(self):
@@ -18,30 +40,54 @@ class Database:
         self._pool: Optional[asyncpg.Pool] = None
         self.embedded: bool = False  # True when running the bundled pgserver cluster
 
-    # ── Thin helpers so all query sites stay identical ─────────────────────────
+    # ── Query helpers ──────────────────────────────────────────────────────────
+    # `:ws` in a query stands for the current workspace. Shop tables cannot be
+    # queried without it, see _bind. The system_* versions are for code that
+    # works across shops: background loops, webhook routing, sign in.
+
+    async def _run(self, method: str, query: str, args: tuple):
+        async with self._pool.acquire() as conn:
+            return await getattr(conn, method)(query, *args)
 
     async def execute(self, query: str, *args):
-        async with self._pool.acquire() as conn:
-            return await conn.execute(query, *args)
+        return await self._run("execute", *_bind(query, args))
 
     async def fetch(self, query: str, *args):
-        async with self._pool.acquire() as conn:
-            return await conn.fetch(query, *args)
+        return await self._run("fetch", *_bind(query, args))
 
     async def fetchrow(self, query: str, *args):
-        async with self._pool.acquire() as conn:
-            return await conn.fetchrow(query, *args)
+        return await self._run("fetchrow", *_bind(query, args))
 
     async def fetchval(self, query: str, *args):
-        async with self._pool.acquire() as conn:
-            return await conn.fetchval(query, *args)
+        return await self._run("fetchval", *_bind(query, args))
 
-    async def truncate_product_data(self):
-        """DANGER: Erases all products, raw items, jobs, and logs."""
-        tables = ["products", "products_raw", "pipeline_products", "jobs", "post_log"]
-        for table in tables:
-            await self.execute(f"TRUNCATE TABLE {table} CASCADE;")
-        log.warning("Database: ALL PRODUCT DATA TRUNCATED.")
+    async def system_execute(self, query: str, *args):
+        return await self._run("execute", query, args)
+
+    async def system_fetch(self, query: str, *args):
+        return await self._run("fetch", query, args)
+
+    async def system_fetchrow(self, query: str, *args):
+        return await self._run("fetchrow", query, args)
+
+    async def system_fetchval(self, query: str, *args):
+        return await self._run("fetchval", query, args)
+
+    @staticmethod
+    def workspace() -> int:
+        return current_workspace()
+
+    @asynccontextmanager
+    async def transaction(self):
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                yield conn
+
+    async def clear_product_data(self):
+        """Erases this shop's products, raw items, jobs and post log."""
+        for table in ("products", "products_raw", "pipeline_products", "jobs", "post_log"):
+            await self.execute(f"DELETE FROM {table} WHERE workspace_id=:ws")
+        log.warning("Product data of workspace %s erased.", current_workspace())
 
     async def connect(self):
         # POSTGRES_URL is what the Vercel Neon / Supabase integrations set.
@@ -117,9 +163,9 @@ class Database:
              images_json, url, category, keyword,
              score, niche_fit, visual_appeal, trend_score, competition_score,
              caption, description, hashtags_json, ai_provider, has_chinese_text,
-             chinese_text_note, rejection_reason, stage, created_at, rejected_at, brand_id)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32)
-            ON CONFLICT (source_id) DO NOTHING
+             chinese_text_note, rejection_reason, stage, created_at, rejected_at, brand_id, workspace_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,:ws)
+            ON CONFLICT (workspace_id, source_id) DO NOTHING
         """,
             job_id,
             p.get("source", ""),
@@ -163,7 +209,7 @@ class Database:
             "created": "created_at DESC",
         }
         order = sort_map.get(sort, "score DESC")
-        where, args = "stage=$1", [stage]
+        where, args = "workspace_id=:ws AND stage=$1", [stage]
         if brand_id:
             args.append(brand_id)
             where += f" AND brand_id=${len(args)}"
@@ -180,7 +226,7 @@ class Database:
         return [_row_to_product(r) for r in rows]
 
     async def get_all_products(self, limit: int = 5000) -> list:
-        rows = await self.fetch("SELECT * FROM products ORDER BY id DESC LIMIT $1", limit)
+        rows = await self.fetch("SELECT * FROM products WHERE workspace_id=:ws ORDER BY id DESC LIMIT $1", limit)
         return [_row_to_product(r) for r in rows]
 
     async def count_products(self, stage: str = "SCRAPED", q: str = "", brand_id: int | None = None) -> int:
@@ -188,26 +234,26 @@ class Database:
             if q:
                 like = f"%{q.strip()}%"
                 val = await self.fetchval("""
-                    SELECT COUNT(*) FROM products WHERE stage=$1 AND brand_id=$3 AND (
+                    SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND stage=$1 AND brand_id=$3 AND (
                         product_name ILIKE $2 OR title_translated ILIKE $2 OR title ILIKE $2
                         OR category ILIKE $2 OR caption ILIKE $2 OR keyword ILIKE $2)
                 """, stage, like, brand_id)
             else:
-                val = await self.fetchval("SELECT COUNT(*) FROM products WHERE stage=$1 AND brand_id=$2", stage, brand_id)
+                val = await self.fetchval("SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND stage=$1 AND brand_id=$2", stage, brand_id)
             return val if val else 0
         if q:
             like = f"%{q.strip()}%"
             val = await self.fetchval("""
-                SELECT COUNT(*) FROM products WHERE stage=$1 AND (
+                SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND stage=$1 AND (
                     product_name ILIKE $2 OR title_translated ILIKE $2 OR title ILIKE $2
                     OR category ILIKE $2 OR caption ILIKE $2 OR keyword ILIKE $2)
             """, stage, like)
         else:
-            val = await self.fetchval("SELECT COUNT(*) FROM products WHERE stage=$1", stage)
+            val = await self.fetchval("SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND stage=$1", stage)
         return val if val else 0
 
     async def get_product(self, pid: int) -> Optional[dict]:
-        row = await self.fetchrow("SELECT * FROM products WHERE id=$1", pid)
+        row = await self.fetchrow("SELECT * FROM products WHERE workspace_id=:ws AND id=$1", pid)
         return _row_to_product(row) if row else None
 
     async def upsert_product_backup(self, p: dict) -> None:
@@ -222,9 +268,9 @@ class Database:
              score, niche_fit, visual_appeal, trend_score, competition_score,
              caption, description, hashtags_json, ai_provider, has_chinese_text, chinese_text_note,
              stage, rejection_reason, review_note,
-             approved_at, rejected_at, posted_at, created_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34)
-            ON CONFLICT (source_id) DO UPDATE SET
+             approved_at, rejected_at, posted_at, created_at, workspace_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,:ws)
+            ON CONFLICT (workspace_id, source_id) DO UPDATE SET
              job_id=EXCLUDED.job_id,
              source=EXCLUDED.source,
              title=EXCLUDED.title,
@@ -339,10 +385,10 @@ class Database:
 
         sets = ", ".join(f"{k}=${i+1}" for i, k in enumerate(updates))
         vals = list(updates.values()) + [pid]
-        await self.execute(f"UPDATE products SET {sets} WHERE id=${len(vals)}", *vals)
+        await self.execute(f"UPDATE products SET {sets} WHERE workspace_id=:ws AND id=${len(vals)}", *vals)
 
     async def update_product_note(self, pid: int, note: str):
-        await self.execute("UPDATE products SET review_note=$1 WHERE id=$2", note, pid)
+        await self.execute("UPDATE products SET review_note=$1 WHERE workspace_id=:ws AND id=$2", note, pid)
 
     async def update_product_fields(self, pid: int, data: dict) -> Optional[dict]:
         allowed = {
@@ -361,6 +407,7 @@ class Database:
             "rejection_reason",
             "audience",
             "instagram_url",
+            "instagram_media_id",
             # scoring fields — previously missing, causing silent zero-writes
             "score",
             "niche_fit",
@@ -389,12 +436,12 @@ class Database:
             return await self.get_product(pid)
         sets = ", ".join(f"{k}=${i+1}" for i, k in enumerate(updates))
         vals = list(updates.values()) + [pid]
-        await self.execute(f"UPDATE products SET {sets} WHERE id=${len(vals)}", *vals)
+        await self.execute(f"UPDATE products SET {sets} WHERE workspace_id=:ws AND id=${len(vals)}", *vals)
         return await self.get_product(pid)
 
     async def log_post(self, pid: int):
         await self.execute(
-            "INSERT INTO post_log (product_id, posted_at) VALUES ($1,$2)", pid, _now()
+            "INSERT INTO post_log (product_id, posted_at, workspace_id) VALUES ($1,$2,:ws)", pid, _now()
         )
 
     async def bulk_insert_pipeline(self, records: list) -> None:
@@ -404,8 +451,8 @@ class Database:
                 (job_id, source_id, title, product_name, image_url, url, price_cny,
                  cost_eur, sell_price_eur, orders, rating, margin_pct, raw_score,
                  filter_stage, filter_reason, ai_score, ai_niche_fit, ai_visual,
-                 trend_score, competition_score, ai_provider, created_at)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)
+                 trend_score, competition_score, ai_provider, created_at, workspace_id)
+                VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,:ws)
             """,
                 int(r["job_id"]), str(r["source_id"]), str(r["title"]), str(r.get("product_name", "")),
                 str(r["image_url"]), str(r.get("url", "")), float(r["price_cny"]),
@@ -458,7 +505,7 @@ class Database:
             log.warning("record_pipeline_stage(%s) failed: %s", stage, exc)
 
     async def get_pipeline(self, job_id: int) -> dict:
-        rows = await self.fetch("SELECT * FROM pipeline_products WHERE job_id=$1 ORDER BY filter_stage, id", job_id)
+        rows = await self.fetch("SELECT * FROM pipeline_products WHERE workspace_id=:ws AND job_id=$1 ORDER BY filter_stage, id", job_id)
         stages = {}
         for row in rows:
             d = dict(row)
@@ -474,8 +521,8 @@ class Database:
         images = p.get("images") or []
         await self.execute("""
             INSERT INTO products_raw
-            (job_id, source, source_id, product_name, price, image_url, merchant, raw_data, created_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+            (job_id, source, source_id, product_name, price, image_url, merchant, raw_data, created_at, workspace_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,:ws)
             ON CONFLICT (job_id, source_id) DO NOTHING
         """,
             int(job_id),
@@ -490,11 +537,11 @@ class Database:
         )
 
     async def count_raw(self, job_id: int) -> int:
-        val = await self.fetchval("SELECT COUNT(*) FROM products_raw WHERE job_id=$1", job_id)
+        val = await self.fetchval("SELECT COUNT(*) FROM products_raw WHERE workspace_id=:ws AND job_id=$1", job_id)
         return val if val else 0
 
     async def get_raw_products(self, job_id: int, limit: int = 2000) -> list:
-        rows = await self.fetch("SELECT * FROM products_raw WHERE job_id=$1 ORDER BY id LIMIT $2", job_id, limit)
+        rows = await self.fetch("SELECT * FROM products_raw WHERE workspace_id=:ws AND job_id=$1 ORDER BY id LIMIT $2", job_id, limit)
         products = []
         for row in rows:
             d = dict(row)
@@ -541,7 +588,7 @@ class Database:
 
     async def get_scan_items(self, job_id: int, limit: int = 2000) -> list:
         raw_items = await self.get_raw_products(job_id, limit=limit)
-        rows = await self.fetch("SELECT * FROM pipeline_products WHERE job_id=$1 ORDER BY id", job_id)
+        rows = await self.fetch("SELECT * FROM pipeline_products WHERE workspace_id=:ws AND job_id=$1 ORDER BY id", job_id)
         pipeline = [dict(row) for row in rows]
 
         merged = []
@@ -609,8 +656,8 @@ class Database:
     async def create_job(self, keywords: list, brand_id: int | None = None) -> int:
         job_id = await self.fetchval("""
             INSERT INTO jobs (keywords_json, status, progress, scraped,
-               after_basic, after_profit, after_dedup, after_ai, created_at, brand_id)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)
+               after_basic, after_profit, after_dedup, after_ai, created_at, brand_id, workspace_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,:ws)
             RETURNING id
         """, json.dumps(keywords), "queued", 0, 0, 0, 0, 0, 0, _now(), brand_id)
         return job_id
@@ -618,14 +665,14 @@ class Database:
     async def update_job(self, job_id: int, **kwargs):
         sets = ", ".join(f"{k}=${i+1}" for i, k in enumerate(kwargs))
         vals = list(kwargs.values()) + [job_id]
-        await self.execute(f"UPDATE jobs SET {sets} WHERE id=${len(vals)}", *vals)
+        await self.execute(f"UPDATE jobs SET {sets} WHERE workspace_id=:ws AND id=${len(vals)}", *vals)
 
     async def get_job(self, job_id: int) -> Optional[dict]:
-        row = await self.fetchrow("SELECT * FROM jobs WHERE id=$1", job_id)
+        row = await self.fetchrow("SELECT * FROM jobs WHERE workspace_id=:ws AND id=$1", job_id)
         return _row_to_job(row) if row else None
 
     async def get_jobs(self, limit: int = 10) -> list:
-        rows = await self.fetch("SELECT * FROM jobs ORDER BY id DESC LIMIT $1", limit)
+        rows = await self.fetch("SELECT * FROM jobs WHERE workspace_id=:ws ORDER BY id DESC LIMIT $1", limit)
         return [_row_to_job(r) for r in rows]
 
     async def get_active_job(self) -> Optional[dict]:
@@ -640,12 +687,13 @@ class Database:
         )
         placeholders = ",".join(f"${i+1}" for i in range(len(active_statuses)))
         row = await self.fetchrow(
-            f"SELECT * FROM jobs WHERE status IN ({placeholders}) ORDER BY id DESC LIMIT 1",
+            f"SELECT * FROM jobs WHERE workspace_id=:ws AND status IN ({placeholders}) ORDER BY id DESC LIMIT 1",
             *active_statuses
         )
         return _row_to_job(row) if row else None
 
     async def mark_active_jobs_interrupted(self) -> int:
+        """Across all shops: a restart ends every running scan."""
         active_statuses = (
             "queued",
             "scraping",
@@ -656,7 +704,7 @@ class Database:
             "saving",
         )
         placeholders = ",".join(f"${i+1}" for i in range(len(active_statuses)))
-        status = await self.execute(
+        status = await self.system_execute(
             f"UPDATE jobs SET status='interrupted' WHERE status IN ({placeholders})",
             *active_statuses
         )
@@ -668,15 +716,15 @@ class Database:
     async def clear_scan_history(self) -> dict:
         counts = {}
         for table in ("pipeline_products", "products_raw", "jobs"):
-            val = await self.fetchval(f"SELECT COUNT(*) FROM {table}")
+            val = await self.fetchval(f"SELECT COUNT(*) FROM {table} WHERE workspace_id=:ws")
             counts[table] = val if val else 0
-            await self.execute(f"DELETE FROM {table}")
+            await self.execute(f"DELETE FROM {table} WHERE workspace_id=:ws")
         return counts
 
     # ── Settings ──────────────────────────────────────────────────────────────
 
     async def get_settings(self) -> dict:
-        rows = await self.fetch("SELECT key, value FROM settings")
+        rows = await self.fetch("SELECT key, value FROM workspace_settings WHERE workspace_id=:ws")
         result = {}
         for row in rows:
             k, v = row[0], row[1]
@@ -690,31 +738,31 @@ class Database:
         for k, v in data.items():
             val = json.dumps(v) if not isinstance(v, str) else v
             await self.execute("""
-                INSERT INTO settings (key, value) VALUES ($1,$2)
-                ON CONFLICT (key) DO UPDATE SET value=EXCLUDED.value
+                INSERT INTO workspace_settings (key, value, workspace_id) VALUES ($1,$2,:ws)
+                ON CONFLICT (workspace_id, key) DO UPDATE SET value=EXCLUDED.value
             """, k, val)
 
     # ── Comment reply log ─────────────────────────────────────────────────────
 
     async def has_replied_to_comment(self, comment_id: str) -> bool:
-        val = await self.fetchval("SELECT id FROM comment_reply_log WHERE comment_id=$1", comment_id)
+        val = await self.fetchval("SELECT id FROM comment_reply_log WHERE workspace_id=:ws AND comment_id=$1", comment_id)
         return val is not None
 
     async def log_comment_reply(self, comment_id: str, matched_rule: str, reply_type: str = "comment") -> None:
         await self.execute("""
-            INSERT INTO comment_reply_log (comment_id, reply_type, replied_at, matched_rule)
-            VALUES ($1,$2,$3,$4)
-            ON CONFLICT (comment_id) DO NOTHING
+            INSERT INTO comment_reply_log (comment_id, reply_type, replied_at, matched_rule, workspace_id)
+            VALUES ($1,$2,$3,$4,:ws)
+            ON CONFLICT (workspace_id, comment_id) DO NOTHING
         """, comment_id, reply_type, _now(), matched_rule)
 
     async def get_comment_reply_log(self, limit: int = 50) -> list:
-        rows = await self.fetch("SELECT * FROM comment_reply_log ORDER BY id DESC LIMIT $1", limit)
+        rows = await self.fetch("SELECT * FROM comment_reply_log WHERE workspace_id=:ws ORDER BY id DESC LIMIT $1", limit)
         return [dict(r) for r in rows]
 
     # ── Stats ─────────────────────────────────────────────────────────────────
 
     async def get_analytics(self) -> dict:
-        stages_raw = await self.fetch("SELECT stage, COUNT(*) as cnt FROM products GROUP BY stage")
+        stages_raw = await self.fetch("SELECT stage, COUNT(*) as cnt FROM products WHERE workspace_id=:ws GROUP BY stage")
         
         score_dist = await self.fetch("""
             SELECT
@@ -726,19 +774,19 @@ class Database:
                     ELSE 'under 6'
                 END as bucket,
                 COUNT(*) as cnt
-            FROM products WHERE score IS NOT NULL
+            FROM products WHERE workspace_id=:ws AND score IS NOT NULL
             GROUP BY bucket ORDER BY bucket DESC
         """)
 
         categories = await self.fetch("""
             SELECT category, COUNT(*) as cnt FROM products
-            WHERE category IS NOT NULL AND category != ''
+            WHERE workspace_id=:ws AND category IS NOT NULL AND category != ''
             GROUP BY category ORDER BY cnt DESC LIMIT 10
         """)
 
         rejections = await self.fetch("""
             SELECT rejection_reason, COUNT(*) as cnt FROM products
-            WHERE stage = 'REJECTED' AND rejection_reason IS NOT NULL AND rejection_reason != ''
+            WHERE workspace_id=:ws AND stage = 'REJECTED' AND rejection_reason IS NOT NULL AND rejection_reason != ''
             GROUP BY rejection_reason ORDER BY cnt DESC LIMIT 8
         """)
 
@@ -748,7 +796,7 @@ class Database:
                    SUM(CASE WHEN stage = 'REJECTED' THEN 1 ELSE 0 END) as rejected,
                    COUNT(*) as total
             FROM products
-            WHERE created_at::timestamp >= NOW() - INTERVAL '30 days'
+            WHERE workspace_id=:ws AND created_at::timestamp >= NOW() - INTERVAL '30 days'
             GROUP BY day ORDER BY day
         """)
 
@@ -758,13 +806,13 @@ class Database:
                    SUM(CASE WHEN stage IN ('REVIEWED','LIVE') THEN 1 ELSE 0 END) as approved,
                    ROUND(AVG(score)::numeric, 1) as avg_score
             FROM products
-            WHERE keyword IS NOT NULL AND keyword != ''
+            WHERE workspace_id=:ws AND keyword IS NOT NULL AND keyword != ''
             GROUP BY keyword ORDER BY approved DESC, total DESC LIMIT 10
         """)
 
         providers = await self.fetch("""
             SELECT ai_provider, COUNT(*) as cnt FROM products
-            WHERE ai_provider IS NOT NULL AND ai_provider != ''
+            WHERE workspace_id=:ws AND ai_provider IS NOT NULL AND ai_provider != ''
             GROUP BY ai_provider ORDER BY cnt DESC
         """)
 
@@ -783,7 +831,7 @@ class Database:
             SELECT id, title_translated, category, score, niche_fit, visual_appeal,
                    rejection_reason, keyword, orders, margin_pct
             FROM products
-            WHERE stage = 'REJECTED'
+            WHERE workspace_id=:ws AND stage = 'REJECTED'
             ORDER BY score DESC NULLS LAST
             LIMIT $1
         """, limit)
@@ -811,7 +859,7 @@ class Database:
                    composite_score, verdict, product_tier, confidence,
                    keyword, sell_price_eur, margin_pct, orders,
                    rejection_reason, stage, images_json
-            FROM products WHERE stage=$1 ORDER BY composite_score DESC NULLS LAST LIMIT $2
+            FROM products WHERE workspace_id=:ws AND stage=$1 ORDER BY composite_score DESC NULLS LAST LIMIT $2
         """, stage, limit)
         result = []
         for r in rows:
@@ -844,20 +892,20 @@ class Database:
     async def get_stats(self) -> dict:
         stats: dict = {}
         for stage in ("SCRAPED", "ENRICHED", "EXCEPTION", "TEXT_REMOVAL", "REVIEWED", "LIVE", "REJECTED"):
-            val = await self.fetchval("SELECT COUNT(*) FROM products WHERE stage=$1", stage)
+            val = await self.fetchval("SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND stage=$1", stage)
             stats[stage] = val if val else 0
 
-        val = await self.fetchval("SELECT COUNT(*) FROM jobs")
+        val = await self.fetchval("SELECT COUNT(*) FROM jobs WHERE workspace_id=:ws")
         stats["total_jobs"] = val if val else 0
 
-        val = await self.fetchval("SELECT COUNT(*) FROM post_log WHERE posted_at::timestamp > (NOW() - INTERVAL '7 days')")
+        val = await self.fetchval("SELECT COUNT(*) FROM post_log WHERE workspace_id=:ws AND posted_at::timestamp > (NOW() - INTERVAL '7 days')")
         stats["posted_7d"] = val if val else 0
 
         # "pending" = the human review queue (ENRICHED), not the pre-AI SCRAPED stage
-        val = await self.fetchval("SELECT AVG(margin_pct) FROM products WHERE stage='ENRICHED'")
+        val = await self.fetchval("SELECT AVG(margin_pct) FROM products WHERE workspace_id=:ws AND stage='ENRICHED'")
         stats["avg_margin_pending"] = round(float(val or 0), 1)
 
-        val = await self.fetchval("SELECT AVG(score) FROM products WHERE stage='ENRICHED'")
+        val = await self.fetchval("SELECT AVG(score) FROM products WHERE workspace_id=:ws AND stage='ENRICHED'")
         stats["avg_score_pending"] = round(float(val or 0), 1)
 
         # Human approval rate: approved vs. rejected-by-a-person (automatic
@@ -866,7 +914,7 @@ class Database:
         approved = stats["REVIEWED"] + stats["TEXT_REMOVAL"] + stats["LIVE"]
         human_rejected = await self.fetchval("""
             SELECT COUNT(*) FROM products
-            WHERE stage='REJECTED'
+            WHERE workspace_id=:ws AND stage='REJECTED'
               AND COALESCE(rejection_reason,'') NOT LIKE 'Bouncer:%'
               AND COALESCE(rejection_reason,'') NOT LIKE 'Detective:%'
               AND COALESCE(rejection_reason,'') NOT LIKE 'Curator:%'
@@ -881,23 +929,23 @@ class Database:
     # ── Brands (markets) ──────────────────────────────────────────────────────
 
     async def list_brands(self) -> list:
-        rows = await self.fetch("SELECT * FROM brands ORDER BY id")
+        rows = await self.fetch("SELECT * FROM brands WHERE workspace_id=:ws ORDER BY id")
         return [dict(r) for r in rows]
 
     async def get_brand(self, brand_id: int):
-        row = await self.fetchrow("SELECT * FROM brands WHERE id=$1", brand_id)
+        row = await self.fetchrow("SELECT * FROM brands WHERE workspace_id=:ws AND id=$1", brand_id)
         return dict(row) if row else None
 
     async def default_brand_id(self) -> Optional[int]:
-        return await self.fetchval("SELECT id FROM brands ORDER BY id LIMIT 1")
+        return await self.fetchval("SELECT id FROM brands WHERE workspace_id=:ws ORDER BY id LIMIT 1")
 
     async def create_brand(self, data: dict) -> int:
         slug_base = str(data.get("name") or "brand").strip().lower().replace(" ", "-")[:40]
-        slug = f"{slug_base}-{int(datetime.now().timestamp()) % 100000}"
+        slug = f"{slug_base}-{uuid.uuid4().hex[:6]}"
         return await self.fetchval("""
             INSERT INTO brands (name, slug, active, niche, target_audience, example_products,
-                                sell_price_min, sell_price_max, auto_keywords_enabled, keywords_per_scan, created_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING id
+                                sell_price_min, sell_price_max, auto_keywords_enabled, keywords_per_scan, created_at, workspace_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,:ws) RETURNING id
         """,
             str(data.get("name") or "New brand").strip(),
             slug,
@@ -922,15 +970,15 @@ class Database:
                 updates[k] = 1 if updates[k] else 0
         sets = ", ".join(f"{k}=${i+1}" for i, k in enumerate(updates))
         vals = list(updates.values()) + [brand_id]
-        await self.execute(f"UPDATE brands SET {sets} WHERE id=${len(vals)}", *vals)
+        await self.execute(f"UPDATE brands SET {sets} WHERE workspace_id=:ws AND id=${len(vals)}", *vals)
 
     async def delete_brand(self, brand_id: int) -> bool:
-        n = await self.fetchval("SELECT COUNT(*) FROM products WHERE brand_id=$1", brand_id)
-        total = await self.fetchval("SELECT COUNT(*) FROM brands")
+        n = await self.fetchval("SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND brand_id=$1", brand_id)
+        total = await self.fetchval("SELECT COUNT(*) FROM brands WHERE workspace_id=:ws")
         if n or total <= 1:
             return False  # keep brands that own products, never delete the last one
-        await self.execute("DELETE FROM brand_keywords WHERE brand_id=$1", brand_id)
-        await self.execute("DELETE FROM brands WHERE id=$1", brand_id)
+        await self.execute("DELETE FROM brand_keywords WHERE workspace_id=:ws AND brand_id=$1", brand_id)
+        await self.execute("DELETE FROM brands WHERE workspace_id=:ws AND id=$1", brand_id)
         return True
 
     async def brand_product_counts(self) -> dict:
@@ -940,7 +988,7 @@ class Database:
                    COUNT(*) FILTER (WHERE stage='ENRICHED') AS in_review,
                    COUNT(*) FILTER (WHERE stage IN ('REVIEWED','TEXT_REMOVAL','QUEUED')) AS approved,
                    COUNT(*) FILTER (WHERE stage='LIVE') AS live
-            FROM products WHERE brand_id IS NOT NULL GROUP BY brand_id
+            FROM products WHERE workspace_id=:ws AND brand_id IS NOT NULL GROUP BY brand_id
         """)
         return {int(r["brand_id"]): dict(r) for r in rows}
 
@@ -953,8 +1001,8 @@ class Database:
             if not kw or len(kw) > 80:
                 continue
             row = await self.fetchrow("""
-                INSERT INTO brand_keywords (brand_id, keyword, source, status, created_at)
-                VALUES ($1,$2,$3,'active',$4)
+                INSERT INTO brand_keywords (brand_id, keyword, source, status, created_at, workspace_id)
+                VALUES ($1,$2,$3,'active',$4,:ws)
                 ON CONFLICT (brand_id, keyword) DO NOTHING RETURNING id
             """, brand_id, kw, source, _now())
             if row:
@@ -962,19 +1010,19 @@ class Database:
         return added
 
     async def list_keywords(self, brand_id: int, include_retired: bool = True) -> list:
-        sql = "SELECT * FROM brand_keywords WHERE brand_id=$1" + ("" if include_retired else " AND status != 'retired'") + " ORDER BY id"
+        sql = "SELECT * FROM brand_keywords WHERE workspace_id=:ws AND brand_id=$1" + ("" if include_retired else " AND status != 'retired'") + " ORDER BY id"
         return [dict(r) for r in await self.fetch(sql, brand_id)]
 
     async def set_keyword_status(self, keyword_id: int, status: str) -> None:
-        await self.execute("UPDATE brand_keywords SET status=$1 WHERE id=$2", status, keyword_id)
+        await self.execute("UPDATE brand_keywords SET status=$1 WHERE workspace_id=:ws AND id=$2", status, keyword_id)
 
     async def delete_keyword(self, keyword_id: int) -> None:
-        await self.execute("DELETE FROM brand_keywords WHERE id=$1", keyword_id)
+        await self.execute("DELETE FROM brand_keywords WHERE workspace_id=:ws AND id=$1", keyword_id)
 
     async def touch_keywords_scanned(self, brand_id: int, keywords: list) -> None:
         await self.execute("""
             UPDATE brand_keywords SET last_scanned_at=$1, scans=scans+1
-            WHERE brand_id=$2 AND keyword = ANY($3::text[])
+            WHERE workspace_id=:ws AND brand_id=$2 AND keyword = ANY($3::text[])
         """, _now(), brand_id, [str(k).lower() for k in keywords])
 
     async def keyword_performance(self, brand_id: int) -> dict:
@@ -987,7 +1035,7 @@ class Database:
                    COUNT(*) FILTER (WHERE stage='LIVE') AS posted,
                    AVG(NULLIF(composite_score, 0)) AS avg_score
             FROM products
-            WHERE brand_id=$1 AND keyword IS NOT NULL AND keyword != ''
+            WHERE workspace_id=:ws AND brand_id=$1 AND keyword IS NOT NULL AND keyword != ''
             GROUP BY LOWER(keyword)
         """, brand_id)
         return {r["kw"]: {
@@ -1002,19 +1050,20 @@ class Database:
 
     async def log_activity(self, kind: str, message: str, product_id=None, level: str = "info", meta: dict | None = None) -> None:
         await self.execute(
-            "INSERT INTO activity_log (ts, kind, level, message, product_id, meta) VALUES ($1,$2,$3,$4,$5,$6::jsonb)",
+            "INSERT INTO activity_log (ts, kind, level, message, product_id, meta, workspace_id) VALUES ($1,$2,$3,$4,$5,$6::jsonb,:ws)",
             _now(), kind, level, message[:500], product_id, json.dumps(meta or {}, default=str),
         )
 
     async def get_activity(self, limit: int = 50, since: str | None = None, kinds: list | None = None) -> list:
-        where, args = [], []
+        sql, args = "SELECT * FROM activity_log WHERE workspace_id=:ws", []
         if since:
-            args.append(since); where.append(f"ts >= ${len(args)}")
+            args.append(since)
+            sql += f" AND ts >= ${len(args)}"
         if kinds:
-            args.append(kinds); where.append(f"kind = ANY(${len(args)}::text[])")
+            args.append(kinds)
+            sql += f" AND kind = ANY(${len(args)}::text[])"
         args.append(limit)
-        sql = "SELECT * FROM activity_log" + (" WHERE " + " AND ".join(where) if where else "") + f" ORDER BY id DESC LIMIT ${len(args)}"
-        rows = await self.fetch(sql, *args)
+        rows = await self.fetch(f"{sql} ORDER BY id DESC LIMIT ${len(args)}", *args)
         out = []
         for r in rows:
             d = dict(r)
@@ -1025,97 +1074,84 @@ class Database:
         return out
 
     async def activity_counts(self, since: str) -> dict:
-        rows = await self.fetch("SELECT kind, COUNT(*) AS n FROM activity_log WHERE ts >= $1 GROUP BY kind", since)
+        rows = await self.fetch("SELECT kind, COUNT(*) AS n FROM activity_log WHERE workspace_id=:ws AND ts >= $1 GROUP BY kind", since)
         return {r["kind"]: int(r["n"]) for r in rows}
 
     async def last_activity(self, kind: str) -> Optional[dict]:
-        row = await self.fetchrow("SELECT * FROM activity_log WHERE kind=$1 ORDER BY id DESC LIMIT 1", kind)
+        row = await self.fetchrow("SELECT * FROM activity_log WHERE workspace_id=:ws AND kind=$1 ORDER BY id DESC LIMIT 1", kind)
         return dict(row) if row else None
 
     async def prune_activity(self, keep: int = 5000) -> None:
-        await self.execute("DELETE FROM activity_log WHERE id < (SELECT COALESCE(MAX(id),0) - $1 FROM activity_log)", keep)
+        await self.execute("""
+            DELETE FROM activity_log WHERE workspace_id=:ws AND id < COALESCE(
+                (SELECT id FROM activity_log WHERE workspace_id=:ws ORDER BY id DESC OFFSET $1 LIMIT 1), 0)
+        """, keep)
 
     # ── Inbox (comments / DMs captured by the webhook) ────────────────────────
 
     async def inbox_add(self, external_id: str, kind: str, sender_id: str, sender_name: str, text: str,
                         media_id: str = "", is_lead: bool = False, auto_reply: str = "") -> Optional[int]:
         row = await self.fetchrow("""
-            INSERT INTO inbox_messages (external_id, kind, sender_id, sender_name, text, media_id, is_lead, auto_reply, received_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-            ON CONFLICT (external_id) DO NOTHING
+            INSERT INTO inbox_messages (external_id, kind, sender_id, sender_name, text, media_id, is_lead, auto_reply, received_at, workspace_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,:ws)
+            ON CONFLICT (workspace_id, external_id) DO NOTHING
             RETURNING id
         """, external_id, kind, sender_id, sender_name, (text or "")[:2000], media_id, 1 if is_lead else 0, auto_reply or "", _now())
         return int(row["id"]) if row else None
 
     async def inbox_list(self, only_open: bool = True, limit: int = 100) -> list:
-        sql = "SELECT * FROM inbox_messages" + (" WHERE handled=0" if only_open else "") + " ORDER BY is_lead DESC, id DESC LIMIT $1"
+        sql = "SELECT * FROM inbox_messages WHERE workspace_id=:ws" + (" AND handled=0" if only_open else "") + " ORDER BY is_lead DESC, id DESC LIMIT $1"
         rows = await self.fetch(sql, limit)
         return [dict(r) for r in rows]
 
     async def inbox_get(self, mid: int) -> Optional[dict]:
-        row = await self.fetchrow("SELECT * FROM inbox_messages WHERE id=$1", mid)
+        row = await self.fetchrow("SELECT * FROM inbox_messages WHERE workspace_id=:ws AND id=$1", mid)
         return dict(row) if row else None
 
     async def inbox_set_handled(self, mid: int, handled: bool = True) -> None:
-        await self.execute("UPDATE inbox_messages SET handled=$1 WHERE id=$2", 1 if handled else 0, mid)
+        await self.execute("UPDATE inbox_messages SET handled=$1 WHERE workspace_id=:ws AND id=$2", 1 if handled else 0, mid)
 
     async def inbox_counts(self) -> dict:
         row = await self.fetchrow("""
             SELECT COUNT(*) FILTER (WHERE handled=0) AS open,
                    COUNT(*) FILTER (WHERE handled=0 AND is_lead=1) AS leads,
                    COUNT(*) AS total
-            FROM inbox_messages
+            FROM inbox_messages WHERE workspace_id=:ws
         """)
         return {k: int(row[k] or 0) for k in ("open", "leads", "total")} if row else {"open": 0, "leads": 0, "total": 0}
 
     # ── Autopilot helpers ─────────────────────────────────────────────────────
 
     async def count_posts_since(self, since: str) -> int:
-        return int(await self.fetchval("SELECT COUNT(*) FROM post_log WHERE posted_at >= $1", since) or 0)
+        return int(await self.fetchval("SELECT COUNT(*) FROM post_log WHERE workspace_id=:ws AND posted_at >= $1", since) or 0)
 
     async def last_job_time(self) -> Optional[str]:
-        return await self.fetchval("SELECT created_at FROM jobs ORDER BY id DESC LIMIT 1")
+        return await self.fetchval("SELECT created_at FROM jobs WHERE workspace_id=:ws ORDER BY id DESC LIMIT 1")
 
     async def count_stage_older_than(self, stage: str, before_iso: str) -> int:
-        return int(await self.fetchval("SELECT COUNT(*) FROM products WHERE stage=$1 AND created_at < $2", stage, before_iso) or 0)
+        return int(await self.fetchval("SELECT COUNT(*) FROM products WHERE workspace_id=:ws AND stage=$1 AND created_at < $2", stage, before_iso) or 0)
 
     async def reject_stage_older_than(self, stage: str, before_iso: str, reason: str) -> int:
         rows = await self.fetch(
-            "UPDATE products SET stage='REJECTED', rejection_reason=$3, rejected_at=$4 WHERE stage=$1 AND created_at < $2 RETURNING id",
+            "UPDATE products SET stage='REJECTED', rejection_reason=$3, rejected_at=$4 WHERE workspace_id=:ws AND stage=$1 AND created_at < $2 RETURNING id",
             stage, before_iso, reason, _now(),
         )
         return len(rows)
-
-    async def count_admin_users(self) -> int:
-        return int(await self.fetchval("SELECT COUNT(*) FROM admin_users") or 0)
-
-    async def create_admin_user(self, email: str, password_hash: str) -> int:
-        row = await self.fetchrow("""
-            INSERT INTO admin_users (email, password_hash, created_at)
-            VALUES ($1, $2, $3)
-            ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash
-            RETURNING id
-        """, email.strip().lower(), password_hash, _now())
-        return int(row["id"])
-
-    async def get_admin_user(self, email: str) -> Optional[dict]:
-        row = await self.fetchrow("SELECT * FROM admin_users WHERE email=$1", email.strip().lower())
-        return dict(row) if row else None
 
     # ── AI Recommendations ────────────────────────────────────────────────────
 
     async def clear_active_recommendations(self) -> None:
         """Remove non-dismissed, non-applied recommendations before re-analysis."""
         await self.execute(
-            "DELETE FROM ai_recommendations WHERE dismissed = 0 AND applied = 0"
+            "DELETE FROM ai_recommendations WHERE workspace_id=:ws AND dismissed = 0 AND applied = 0"
         )
 
     async def save_recommendation(self, finding: dict) -> int:
         # asyncpg requires JSONB values to be passed as a JSON string; the driver
         # handles the cast to jsonb on the server side.
         row = await self.fetchrow("""
-            INSERT INTO ai_recommendations (generated_at, analysis_type, headline, payload)
-            VALUES ($1, $2, $3, $4::jsonb)
+            INSERT INTO ai_recommendations (generated_at, analysis_type, headline, payload, workspace_id)
+            VALUES ($1, $2, $3, $4::jsonb, :ws)
             RETURNING id
         """, _now(), finding["type"], finding["headline"], json.dumps(finding))
         return row["id"]
@@ -1123,18 +1159,18 @@ class Database:
     async def get_recommendations(self, include_dismissed: bool = False) -> list:
         if include_dismissed:
             rows = await self.fetch(
-                "SELECT * FROM ai_recommendations ORDER BY id DESC"
+                "SELECT * FROM ai_recommendations WHERE workspace_id=:ws ORDER BY id DESC"
             )
         else:
             rows = await self.fetch(
-                "SELECT * FROM ai_recommendations WHERE dismissed = 0 ORDER BY id DESC"
+                "SELECT * FROM ai_recommendations WHERE workspace_id=:ws AND dismissed = 0 ORDER BY id DESC"
             )
         # asyncpg decodes JSONB columns automatically into dicts; no json.loads needed.
         return [dict(r) for r in rows]
 
     async def dismiss_recommendation(self, rec_id: int) -> None:
         await self.execute(
-            "UPDATE ai_recommendations SET dismissed = 1 WHERE id = $1", rec_id
+            "UPDATE ai_recommendations SET dismissed = 1 WHERE workspace_id=:ws AND id = $1", rec_id
         )
 
     # ── Enrichment observability log ──────────────────────────────────────────
@@ -1147,8 +1183,8 @@ class Database:
         await self.execute("""
             INSERT INTO enrichment_log
                 (ts, flag_on, snippet_injected, snippet_length,
-                 skip_reason, batch_size, accepted_count, rejected_count, avg_score)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+                 skip_reason, batch_size, accepted_count, rejected_count, avg_score, workspace_id)
+            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, :ws)
         """,
             _now(),
             int(record.get("flag_on", 0)),
@@ -1179,6 +1215,7 @@ class Database:
                 )                                                           AS acceptance_rate,
                 ROUND(AVG(avg_score)::numeric, 2)                          AS avg_score
             FROM enrichment_log
+            WHERE workspace_id=:ws
             GROUP BY snippet_injected
             ORDER BY snippet_injected
         """)
@@ -1197,12 +1234,13 @@ class Database:
                 )                                                           AS acceptance_rate,
                 ROUND(AVG(avg_score)::numeric, 2)                          AS avg_score
             FROM enrichment_log
+            WHERE workspace_id=:ws
             GROUP BY flag_on, snippet_injected, skip_reason
             ORDER BY flag_on, snippet_injected
         """)
 
         totals = await self.fetchrow(
-            "SELECT COUNT(*) AS batches, COALESCE(SUM(batch_size), 0) AS products FROM enrichment_log"
+            "SELECT COUNT(*) AS batches, COALESCE(SUM(batch_size), 0) AS products FROM enrichment_log WHERE workspace_id=:ws"
         )
 
         def _row(r: dict) -> dict:
@@ -1245,6 +1283,7 @@ class Database:
             SELECT id, ts, flag_on, snippet_injected, snippet_length,
                    skip_reason, batch_size, accepted_count, rejected_count, avg_score
             FROM enrichment_log
+            WHERE workspace_id=:ws
             ORDER BY id DESC
             LIMIT $1
         """, limit)
@@ -1318,6 +1357,7 @@ def _row_to_product(row) -> dict:
             except Exception:
                 d[k.replace("_json", "")] = []
             del d[k]
+    d["images"] = [sign_image(u) if isinstance(u, str) else u for u in d.get("images") or []]
     if "has_chinese_text" in d:
         d["has_chinese_text"] = bool(d["has_chinese_text"])
     # Canonical per-dimension AI scores (stored by worker.py as JSON text)
@@ -1398,6 +1438,7 @@ async def init_db():
             for col, definition in [
                 ("audience", "TEXT DEFAULT ''"),
                 ("instagram_url", "TEXT DEFAULT ''"),
+                ("instagram_media_id", "TEXT DEFAULT ''"),
                 # AI scoring v2 — written by worker.py, read by the review UI.
                 # These were missing from the schema, so every worker batch failed
                 # with "column composite_score does not exist" on a fresh DB.
@@ -1635,142 +1676,6 @@ async def init_db():
                 "CREATE INDEX IF NOT EXISTS idx_enr_log_injected ON enrichment_log(snippet_injected)"
             )
 
-            defaults = {
-                "instagram_auto_reply_enabled": False,
-                "instagram_reply_rules": [],
-                "instagram_dm_reply_enabled": False,
-                "instagram_dm_rules": [],
-                "instagram_webhook_token": "dropos_webhook_secret",
-                "niche": "couple gifts & romantic products",
-                "min_margin": 60.0,
-                "min_score": 6.0,
-                "min_orders": 100,
-                "min_rating": 4.5,
-                "sell_markup_low": 3.5,
-                "sell_markup_mid": 2.8,
-                "sell_markup_high": 2.2,
-                "exchange_rate": 0.353,
-                "apify_token": "",
-                "anthropic_key": "",
-                "gemini_key": "",
-                "instagram_username": "",
-                "scan_keywords": ["couple gifts", "romantic gifts for her", "gifts for boyfriend", "gifts for girlfriend", "anniversary gifts"],
-                "google_sheets_id": "",
-                "google_sheets_credentials": "",
-                "public_base_url": "",
-                "cssbuy_username": "",
-                "cssbuy_password": "",
-                "cssbuy_source": "1688",
-                "captcha_2captcha_key": "",
-                "ingest_api_token": "",
-                "local_scraping_only": False,
-                "gemini_model": "gemini-2.5-flash-lite",
-                "target_audience": "couples and people buying gifts for partners, ages 18-35",
-                "sell_price_min": 15,
-                "sell_price_max": 80,
-                "example_products": "matching couple bracelets, personalised photo frames, couple card games, romantic candle sets, love letter boxes, matching phone cases",
-                # Phase 2 — decision-memory context injection (default OFF)
-                # When true, a compact aggregate summary of past accepted/rejected decisions
-                # is appended to the Gemini system prompt at enrichment time.
-                # No behavior change when false — identical to production baseline.
-                "ai_context_injection": False,
-                # Peak-hour Instagram auto-posting (Settings → Posting schedule)
-                # Instagram connection (graph = official API, private = direct login)
-                "instagram_backend": "auto",
-                "ig_private_username": "",
-                "ig_private_password": "",
-                "ig_session_id": "",             # sessionid cookie from a logged-in browser
-                # Browser backend: Playwright drives instagram.com (no login event)
-                "ig_browser_enabled": False,
-                "ig_browser_headed": True,       # show the window (Instagram trusts it more)
-                "ig_poll_minutes": 5,
-                # Direct-login device profile + safety
-                "ig_country": "GE",
-                "ig_country_code": 995,
-                "ig_locale": "ka_GE",
-                "ig_timezone_offset": 14400,     # UTC+4 seconds (Asia/Tbilisi)
-                "ig_proxy": "",                  # optional residential proxy DSN
-                "ig_delay_min": 1.5,
-                "ig_delay_max": 4.0,
-                "ig_quiet_start": 1,             # local hour: don't post/poll from 01:00
-                "ig_quiet_end": 7,               # …until 07:00
-                "ig_post_jitter_min": 20,        # randomize the peak-post time by up to N minutes
-                # Content writer (second model next to Gemini)
-                "content_provider": "auto",
-                "content_rewrite_enabled": True,
-                "anthropic_model": "claude-opus-5",
-                "openai_model": "gpt-5-mini",
-                "post_schedule_enabled": False,
-                "post_times": ["19:00", "21:00"],
-                "post_timezone": "Asia/Tbilisi",
-                "posts_per_slot": 1,
-                "store_name": "Tskvili",
-                # ── Autopilot (hands-off mode) ───────────────────────────
-                "autopilot_enabled": False,          # master switch
-                "auto_scan_enabled": True,           # scheduled scans with scan_keywords
-                "scan_interval_hours": 12,
-                "auto_approve_enabled": True,        # approve winners without a human
-                "auto_approve_min_score": 7.0,       # composite threshold
-                "auto_approve_verdicts": ["top_priority", "strong_candidate"],
-                "auto_clean_images": True,           # Clipdrop for has_chinese_text (needs key)
-                "auto_reject_pending_days": 0,       # 0 = keep pending items forever
-                "max_posts_per_day": 2,
-                "lead_keywords": ["order", "buy", "price", "how much", "want", "ship", "delivery",
-                                  "ფასი", "შეკვეთა", "მინდა", "რა ღირს", "ვიყიდი", "მიწოდება"],
-            }
-            for k, v in defaults.items():
-                val = json.dumps(v) if not isinstance(v, str) else v
-                await conn.execute("""
-                    INSERT INTO settings (key, value) VALUES ($1, $2)
-                    ON CONFLICT (key) DO NOTHING
-                """, k, val)
-
-            # Seed default admin user if environment variables are set
-            admin_email = os.getenv("ADMIN_EMAIL")
-            admin_pass_hash = os.getenv("ADMIN_PASSWORD_HASH")
-            if admin_email and admin_pass_hash:
-                await conn.execute("""
-                    INSERT INTO admin_users (email, password_hash, created_at)
-                    VALUES ($1, $2, $3)
-                    ON CONFLICT (email) DO UPDATE 
-                    SET password_hash = EXCLUDED.password_hash
-                """, admin_email.strip().lower(), admin_pass_hash, _now())
-
-    # ── Default brand: created from the store persona on first boot ─────────
-    async with db._pool.acquire() as conn:
-        if not await conn.fetchval("SELECT COUNT(*) FROM brands"):
-            def _sv(key, default=""):
-                return None  # placeholder, replaced below
-            rows = await conn.fetch("SELECT key, value FROM settings")
-            sv = {}
-            for r in rows:
-                try:
-                    sv[r["key"]] = json.loads(r["value"])
-                except Exception:
-                    sv[r["key"]] = r["value"]
-            brand_id = await conn.fetchval("""
-                INSERT INTO brands (name, slug, niche, target_audience, example_products,
-                                    sell_price_min, sell_price_max, created_at)
-                VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id
-            """,
-                str(sv.get("store_name") or "Tskvili"), "default",
-                str(sv.get("niche") or ""), str(sv.get("target_audience") or ""),
-                str(sv.get("example_products") or ""),
-                float(sv.get("sell_price_min") or 40), float(sv.get("sell_price_max") or 119),
-                _now(),
-            )
-            for kw in (sv.get("scan_keywords") or []):
-                kw = str(kw).strip()
-                if kw:
-                    await conn.execute("""
-                        INSERT INTO brand_keywords (brand_id, keyword, source, status, created_at)
-                        VALUES ($1,$2,'manual','active',$3) ON CONFLICT (brand_id, keyword) DO NOTHING
-                    """, brand_id, kw, _now())
-            log.info("Seeded default brand #%s from store settings", brand_id)
-        # Orphan products/jobs (pre-brands data) belong to the default brand
-        default_id = await conn.fetchval("SELECT id FROM brands ORDER BY id LIMIT 1")
-        if default_id:
-            await conn.execute("UPDATE products SET brand_id=$1 WHERE brand_id IS NULL", default_id)
-            await conn.execute("UPDATE jobs SET brand_id=$1 WHERE brand_id IS NULL", default_id)
+            await migrations.run(conn)
 
     log.info("Database schema initialised.")

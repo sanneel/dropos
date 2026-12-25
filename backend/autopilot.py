@@ -198,25 +198,25 @@ async def status(db, settings: dict, posting_jobs: list | None = None, scan_loop
     if _b(settings.get("local_scraping_only")):
         scan_blockers.append("Server scraping is disabled (local scraping only)")
     elif not (settings.get("cssbuy_username") and settings.get("cssbuy_password")):
-        scan_blockers.append("Add your CSSBuy login in Settings → Connections")
+        scan_blockers.append("Product search is not set up on this DropOS")
     if not active_brands:
         scan_blockers.append("No active brands — create one on the Brands page")
     elif not any(kw_counts.values()):
         scan_blockers.append("No active keywords — add or generate some on the Brands page")
 
-    score_blockers = [] if has_ai(settings) else ["Add a Gemini key (free) in Settings → Connections"]
+    score_blockers = [] if has_ai(settings) else ["No AI key on this DropOS (GEMINI_KEY)"]
     if has_ai(settings) and not has_gemini(settings):
-        score_blockers.append("Only Groq (text-only) configured — add Gemini for image scoring")
+        score_blockers.append("Only Groq is set, which cannot see photos. Add GEMINI_KEY for photo scoring")
 
     approve_blockers = [] if has_ai(settings) else ["Needs AI scoring to judge products"]
-    clean_blockers = [] if has_clipdrop(settings) else ["Add a Clipdrop key in Settings → Connections"]
+    clean_blockers = [] if has_clipdrop(settings) else ["No Clipdrop key on this DropOS (CLIPDROP_KEY)"]
     ig_mode = instagram_mode(settings)
-    post_blockers = [] if ig_mode != "none" else ["Connect Instagram in Settings → Connections (direct login — no Meta account needed)"]
+    post_blockers = [] if ig_mode != "none" else ["Connect Instagram in Settings"]
     reply_blockers = []
     if ig_mode == "none":
-        reply_blockers.append("Connect Instagram first (direct login works without a Meta account)")
+        reply_blockers.append("Connect Instagram first")
     elif ig_mode == "graph" and not has_public_url(settings):
-        reply_blockers.append("Official API needs a public HTTPS webhook URL — or switch to direct login (polls instead)")
+        reply_blockers.append("Needs a public HTTPS address (PUBLIC_BASE_URL)")
 
     stages = [
         stage("scan", "Find products", _b(settings.get("auto_scan_enabled"), True), not scan_blockers, scan_blockers,

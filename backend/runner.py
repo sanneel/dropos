@@ -6,11 +6,11 @@ Stages: scrape → raw store → filter → profit → dedup → rule-score → 
 import logging
 from typing import Optional
 
-from config.runtime import merge_env_with_settings
 from database import db
 from filter_engine import basic_filter, dedup, profit_filter
 from scorer import score_product
 import scraper_cssbuy
+import shop_settings
 
 log = logging.getLogger(__name__)
 
@@ -31,12 +31,10 @@ async def run_pipeline(
     Safe to re-call; insert_product uses INSERT OR IGNORE on source_id.
     """
     if settings is None:
-        settings = await db.get_settings()
-    settings = merge_env_with_settings(settings)
+        settings = await shop_settings.load()
 
     if keywords is None:
-        from config.runtime import get_config
-        raw_kw = get_config("SCAN_KEYWORDS", settings.get("scan_keywords", ["aesthetic home decor"]))
+        raw_kw = settings.get("scan_keywords") or ["aesthetic home decor"]
         keywords = raw_kw if isinstance(raw_kw, list) else [raw_kw]
     if not keywords:
         keywords = ["aesthetic home decor"]
@@ -48,11 +46,10 @@ async def run_pipeline(
     await db.update_job(job_id, status="scraping", progress=5)
 
     # ── 1. Scrape ──────────────────────────────────────────────────────────────
-    from config.runtime import get_config
-    cssbuy_user = get_config("CSSBUY_USERNAME", settings.get("cssbuy_username", ""))
-    cssbuy_pass = get_config("CSSBUY_PASSWORD", settings.get("cssbuy_password", ""))
-    captcha_key = get_config("CAPTCHA_2CAPTCHA_KEY", settings.get("captcha_2captcha_key", ""))
-    scan_source = source or str(get_config("CSSBUY_SOURCE", settings.get("cssbuy_source", "1688")))
+    cssbuy_user = settings.get("cssbuy_username")
+    cssbuy_pass = settings.get("cssbuy_password")
+    captcha_key = settings.get("captcha_2captcha_key")
+    scan_source = source or str(settings.get("cssbuy_source") or "1688")
 
     if cssbuy_user and cssbuy_pass:
         raw_all = await scraper_cssbuy.scrape(
@@ -74,8 +71,7 @@ async def process_scraped_products(job_id: int, raw_all: list, settings: Optiona
     Process products that were scraped outside this server.
     """
     if settings is None:
-        settings = await db.get_settings()
-    settings = merge_env_with_settings(settings)
+        settings = await shop_settings.load()
     if brand_id is None:
         brand_id = await db.default_brand_id()
     for p in raw_all:

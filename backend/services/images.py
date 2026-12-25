@@ -18,6 +18,9 @@ from io import BytesIO
 import httpx
 from PIL import Image
 
+from signing import sign
+from tenancy import current_workspace
+
 log = logging.getLogger(__name__)
 
 # ── Supabase client (initialised lazily so import never crashes) ────────────────
@@ -65,7 +68,7 @@ def _compress(data: bytes) -> bytes:
 
 _BUCKET = "product-images"
 
-def _upload_to_supabase(img_bytes: bytes, source_id: str) -> str:
+def _upload_to_supabase(img_bytes: bytes, source_id: str, workspace_id: int) -> str:
     """
     Upload compressed JPEG bytes to Supabase Storage.
     Returns the public URL of the uploaded file.
@@ -75,8 +78,8 @@ def _upload_to_supabase(img_bytes: bytes, source_id: str) -> str:
     if client is None:
         raise RuntimeError("Supabase client not available (check env vars)")
 
-    filename = f"{source_id}.jpg"
-    path = f"products/{filename}"
+    # The random part keeps one shop from guessing another shop's photo address
+    path = f"products/{workspace_id}/{source_id}_{sign('image', f'{workspace_id}/{source_id}')[:16]}.jpg"
 
     # upsert=True means re-uploading the same source_id simply overwrites the
     # previous file instead of raising a "already exists" error.
@@ -99,7 +102,7 @@ async def upload_product_image(image_bytes: bytes, source_id: str) -> str | None
     """
     try:
         compressed = await asyncio.to_thread(_compress, image_bytes)
-        url = await asyncio.to_thread(_upload_to_supabase, compressed, source_id)
+        url = await asyncio.to_thread(_upload_to_supabase, compressed, source_id, current_workspace())
         log.info("Supabase upload OK  source_id=%s  url=…%s", source_id, url[-40:])
         return url
     except Exception as exc:

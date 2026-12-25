@@ -11,11 +11,8 @@ Flow for carousel post (2–10 images):
   3. POST /{ig_user_id}/media_publish → publish the album
 
 Requirements:
-  - Instagram Business or Creator account
-  - Facebook Page linked to that account
-  - Developer App with instagram_content_publish + instagram_basic permissions
-  - Long-lived Page Access Token (never expires if refreshed; ~60 days otherwise)
-  - Publicly reachable image URL (CDN images from 1688/CSSBuy work fine)
+  - Instagram Business or Creator account, connected with the Connect button
+  - Publicly reachable image URL (PUBLIC_BASE_URL)
 
 Falls back to mock mode when token/user_id are not configured.
 """
@@ -29,7 +26,10 @@ from urllib.parse import quote
 
 import httpx
 
-from config.runtime import get_config
+from config.platform import legacy_instagram
+from instagram_connect import public_base_url
+from meta_api import client as meta_client, graph_version
+from tenancy import is_owner_workspace
 
 log = logging.getLogger(__name__)
 
@@ -38,36 +38,26 @@ _MAX_CAROUSEL_IMAGES = 10  # Instagram hard limit for carousel items
 
 
 def _graph(settings: dict = None) -> str:
-    version = str(get_config("META_GRAPH_VERSION", (settings or {}).get("meta_graph_version", "v23.0")) or "v23.0").strip()
-    if not version.startswith("v"):
-        version = f"v{version}"
-    # Tokens from the one-click connect (instagram_oauth.py, Instagram Login)
-    # belong to graph.instagram.com; a pasted Page token to graph.facebook.com.
-    # The paths used below are the same on both.
-    host = "graph.instagram.com" if str((settings or {}).get("instagram_api_host") or "") == "instagram" else "graph.facebook.com"
-    return f"https://{host}/{version}"
+    # Instagram Login tokens belong to graph.instagram.com, Unified Login tokens to
+    # graph.facebook.com. The paths used below are the same on both.
+    host = "graph.instagram.com" if (settings or {}).get("instagram_api_host") == "instagram" else "graph.facebook.com"
+    return f"https://{host}/{graph_version()}"
 
 
 def backend_mode(settings: dict) -> str:
-    """Which Instagram backend is usable: 'browser' | 'private' | 'graph' | 'none'.
-
-    'auto' takes the first usable one in that order: the browser backend is only
-    ever "usable" once switched on deliberately, so having it win means the user
-    asked for it; direct login needs no Meta account; graph is the official API.
-    """
+    """Which way of reaching Instagram is usable: 'graph' (the official API) | 'none',
+    plus 'browser' | 'private' when the legacy backends are allowed for this shop."""
+    s = settings or {}
+    graph = bool(_token(s) and str(s.get("instagram_user_id") or "").strip())
+    if not legacy_instagram() or not is_owner_workspace():
+        return "graph" if graph else "none"
     import instagram_private
     import instagram_browser
-    s = settings or {}
+    usable = {"browser": instagram_browser.configured(s), "private": instagram_private.configured(s), "graph": graph}
     pref = str(s.get("instagram_backend") or "auto").strip().lower()
-    usable = {
-        "browser": instagram_browser.configured(s),
-        "private": instagram_private.configured(s),
-        "graph": bool(_token(settings) and str(s.get("instagram_user_id") or "").strip()),
-    }
-    order = ("browser", "private", "graph")
-    if pref in usable and usable[pref]:
+    if usable.get(pref):
         return pref
-    return next((m for m in order if usable[m]), "none")
+    return next((m for m in ("browser", "private", "graph") if usable[m]), "none")
 
 
 def _uploadable_sources(raw_images: list) -> list:
@@ -95,19 +85,6 @@ def _token(settings: dict) -> str:
     return "".join(raw.split())
 
 
-def _public_base_url(settings: dict) -> str:
-    raw = (
-        (settings or {}).get("public_base_url")
-        or get_config("PUBLIC_BASE_URL", "")
-        or get_config("APP_URL", "")
-        or get_config("RAILWAY_PUBLIC_DOMAIN", "")
-    )
-    base = str(raw or "").strip().rstrip("/")
-    if base and not base.startswith(("http://", "https://")):
-        base = f"https://{base}"
-    return base
-
-
 def _publishable_image_url(image_url: str, settings: dict) -> str:
     """
     Return a URL Meta can download, or "" if there is none.
@@ -117,7 +94,7 @@ def _publishable_image_url(image_url: str, settings: dict) -> str:
       (supplier CDNs sometimes block Meta), otherwise used as-is.
     """
     image_url = (image_url or "").strip()
-    base = _public_base_url(settings)
+    base = public_base_url()
     if image_url.startswith("/"):
         return f"{base}{image_url}" if base else ""
     if not image_url.startswith(("http://", "https://")):
@@ -138,6 +115,7 @@ class PostResult:
     product_id: int
     status: str          # "posted" | "error" | "mock"
     post_url: Optional[str] = None
+    media_id: Optional[str] = None
     error: Optional[str] = None
 
 
@@ -325,10 +303,10 @@ async def post_product(product: dict, settings: dict) -> PostResult:
 
     if not image_urls:
         return PostResult(product_id=pid, status="error",
-                          error="No publicly reachable image URL — configure Supabase Storage or a public app URL")
+                          error="The photo is not reachable from the internet")
 
     try:
-        async with httpx.AsyncClient(timeout=30) as client:
+        async with meta_client(30) as client:
             if len(image_urls) >= 2:
                 # ── Carousel post ──────────────────────────────────────────────
                 log.info(
@@ -376,7 +354,7 @@ async def post_product(product: dict, settings: dict) -> PostResult:
             "Instagram posted: product=%s name=%r → %s",
             pid, product.get("product_name", "?")[:40], post_url,
         )
-        return PostResult(product_id=pid, status="posted", post_url=post_url)
+        return PostResult(product_id=pid, status="posted", post_url=post_url, media_id=str(media_id))
 
     except Exception as exc:
         log.error("Instagram post failed for product %s: %s", pid, exc)
@@ -390,7 +368,7 @@ async def reply_to_comment(comment_id: str, message: str, settings: dict) -> boo
         log.warning("Instagram: no access token — cannot reply to comment")
         return False
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with meta_client(15) as client:
             resp = await client.post(
                 f"{_graph(settings)}/{comment_id}/replies",
                 params={"message": message, "access_token": token},
@@ -414,7 +392,7 @@ async def reply_to_dm(sender_id: str, message: str, settings: dict) -> bool:
         log.warning("Instagram: no credentials — cannot send DM")
         return False
     try:
-        async with httpx.AsyncClient(timeout=15) as client:
+        async with meta_client(15) as client:
             resp = await client.post(
                 f"{_graph(settings)}/{user_id}/messages",
                 params={"access_token": token},

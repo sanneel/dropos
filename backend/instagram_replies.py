@@ -13,19 +13,17 @@ The first rule whose keyword appears in the (lower-cased) text wins; a rule
 with no keywords is a catch-all. Every reply is logged in comment_reply_log so
 a redelivered webhook never answers twice.
 
-Requires a public HTTPS URL for the webhook (Meta must reach it) and the
-`instagram_manage_comments` / `instagram_manage_messages` permissions on the
-Page access token.
+Comments are only handled when ENABLE_COMMENTS is set.
 """
 
-import hashlib
-import hmac
 import logging
 from typing import Optional
 
 import httpx
 
+from config.platform import comments_enabled
 from instagram import _graph, _token
+from meta_api import client as meta_client
 import activity
 
 log = logging.getLogger(__name__)
@@ -57,16 +55,6 @@ def match_rule(text: str, rules: list) -> Optional[dict]:
     return None
 
 
-def verify_signature(app_secret: str, raw_body: bytes, header: str) -> bool:
-    """Validate X-Hub-Signature-256 when an app secret is configured."""
-    if not app_secret:
-        return True  # not configured → cannot verify, accept
-    if not header or not header.startswith("sha256="):
-        return False
-    expected = hmac.new(app_secret.encode(), raw_body, hashlib.sha256).hexdigest()
-    return hmac.compare_digest(expected, header[7:])
-
-
 # ── Graph API calls ────────────────────────────────────────────────────────────
 
 async def _reply_to_comment(client: httpx.AsyncClient, comment_id: str, message: str, settings: dict) -> bool:
@@ -76,7 +64,7 @@ async def _reply_to_comment(client: httpx.AsyncClient, comment_id: str, message:
     )
     body = resp.json() if resp.content else {}
     if resp.status_code != 200 or "error" in body:
-        log.warning("IG comment reply failed (%s): %s", comment_id, body.get("error", body))
+        log.warning("IG comment reply failed (%s): code %s", comment_id, (body.get("error") or {}).get("code"))
         return False
     return True
 
@@ -89,7 +77,7 @@ async def _send_dm(client: httpx.AsyncClient, ig_user_id: str, recipient_id: str
     )
     body = resp.json() if resp.content else {}
     if resp.status_code != 200 or "error" in body:
-        log.warning("IG DM reply failed (%s): %s", recipient_id, body.get("error", body))
+        log.warning("IG DM reply failed: code %s", (body.get("error") or {}).get("code"))
         return False
     return True
 
@@ -99,7 +87,7 @@ async def send_reply(message: dict, text: str, settings: dict) -> bool:
     token = _token(settings)
     if not token:
         return False
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with meta_client(20) as client:
         if message.get("kind") == "comment":
             return await _reply_to_comment(client, str(message.get("external_id", "")).removeprefix("c:"), text, settings)
         own_id = str(settings.get("instagram_user_id") or "")
@@ -138,12 +126,12 @@ async def process_webhook(body: dict, settings: dict, db) -> dict:
     if not token:
         token = ""
 
-    async with httpx.AsyncClient(timeout=20) as client:
+    async with meta_client(20) as client:
         for entry in body.get("entry") or []:
             entry_owner = str(entry.get("id") or own_id)
 
             # ── Comments (field "comments") ─────────────────────────────────
-            for change in entry.get("changes") or []:
+            for change in (entry.get("changes") or []) if comments_enabled() else []:
                 if change.get("field") != "comments":
                     continue
                 value = change.get("value") or {}

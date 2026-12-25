@@ -198,12 +198,12 @@ async function switchScanBrand(id) {
 function renderScanContent() {
   const localOnly = !!settingsData.local_scraping_only;
   const host = document.getElementById('scans-body'); if (!host) return;
-  const noCreds = !settingsData.cssbuy_username || !settingsData.cssbuy_password_set;
+  const noCreds = !settingsData.features?.search;
   const brandSel = brandsCache.length > 1
     ? `<div class="form-group"><label>Brand</label><select id="scan-brand" onchange="switchScanBrand(this.value)">${brandsCache.map(b => `<option value="${b.id}" ${b.id === scanBrandId ? 'selected' : ''}>${escHtml(b.name)}</option>`).join('')}</select></div>`
     : '';
   host.innerHTML = `
-    ${noCreds && !localOnly ? `<div class="hint warn">CSSBuy login is not set — scans will find nothing. <a href="#" onclick="navigate('settings','connections');return false">Add it in Settings → Connections</a>.</div>` : ''}
+    ${noCreds && !localOnly ? `<div class="hint warn">Product search is not set up on this DropOS. You can still add products by link.</div>` : ''}
     ${autopilotData?.enabled && settingsData.auto_scan_enabled !== false ? `<div class="hint ok">Autopilot scans these saved keywords every ${settingsData.scan_interval_hours || 12}h. You can still start one now.</div>` : ''}
     `+`
     <div style="display:grid;grid-template-columns:1fr 1fr;gap:20px">

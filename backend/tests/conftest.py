@@ -1,16 +1,148 @@
-"""Test setup: backend/ on the import path, and a throwaway data directory so
-running the tests never touches a real installation's ./data folder."""
+"""Test setup: backend/ on the import path, a throwaway data directory and a
+throwaway PostgreSQL. Set TEST_DATABASE_URL to use your own server (its data is
+erased), otherwise the bundled pgserver package starts one."""
 import os
 import sys
 import tempfile
 from pathlib import Path
 
+import pytest
+
 BACKEND = Path(__file__).resolve().parent.parent
 if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
-os.environ.setdefault("DROPOS_DATA_DIR", tempfile.mkdtemp(prefix="dropos-test-"))
-os.environ.setdefault("JWT_SECRET", "test-secret-" + "x" * 32)
-for key in ("AUTH_DISABLED", "INSTAGRAM_APP_ID", "INSTAGRAM_APP_SECRET", "INSTAGRAM_ACCESS_TOKEN",
-            "INSTAGRAM_USER_ID", "PUBLIC_BASE_URL", "APP_URL", "DATABASE_URL"):
-    os.environ.pop(key, None)
+os.environ["DROPOS_DATA_DIR"] = tempfile.mkdtemp(prefix="dropos-test-")
+for key in list(os.environ):
+    if key.startswith(("INSTAGRAM_", "META_", "IG_", "CSSBUY_", "GEMINI", "GROQ", "OPENAI", "ANTHROPIC", "ADMIN_", "SUPABASE_")) \
+            or key in ("AUTH_DISABLED", "PUBLIC_BASE_URL", "APP_URL", "APP_ENV", "ENABLE_COMMENTS", "ENABLE_LEGACY_INSTAGRAM"):
+        os.environ.pop(key)
+os.environ["JWT_SECRET"] = "test-secret-" + "x" * 32
+os.environ["DROPOS_BACKGROUND"] = "0"
+
+META_SECRET = "meta-app-secret"
+
+
+def _database_url() -> str:
+    url = os.getenv("TEST_DATABASE_URL")
+    if url:
+        return url
+    try:
+        import pgserver
+    except ImportError:
+        return ""
+    return pgserver.get_server(tempfile.mkdtemp(prefix="dropos-test-pg-")).get_uri()
+
+
+@pytest.fixture(scope="session")
+def server():
+    """The real app against a real database."""
+    url = _database_url()
+    if not url:
+        pytest.skip("Set TEST_DATABASE_URL or install pgserver")
+    os.environ["DATABASE_URL"] = url
+    from fastapi.testclient import TestClient
+    import bcrypt
+    import main
+    import security
+    security.hash_password = lambda pw: bcrypt.hashpw(pw.encode(), bcrypt.gensalt(rounds=4)).decode()
+    security._NOBODY = security.hash_password("nobody")
+    from routes import auth
+    auth.hash_password = security.hash_password
+    with TestClient(main.app, base_url="https://dropos.test", follow_redirects=False) as client:
+        yield client
+
+
+class Shop:
+    """A signed in owner, plus direct access to that shop's data."""
+
+    def __init__(self, server, email, name):
+        self.server, self.email, self.password = server, email, "correct horse"
+        reply = server.post("/api/auth/signup", json={"email": email, "password": self.password, "shop_name": name})
+        assert reply.status_code == 200, reply.text
+        self.login(reply.json()["token"])
+
+    def login(self, token):
+        import jwt
+        self.token = token
+        self.id = jwt.decode(token, options={"verify_signature": False})["ws"]
+
+    def _call(self, method, path, **kw):
+        headers = {"Authorization": f"Bearer {self.token}", **kw.pop("headers", {})}
+        return self.server.request(method, path, headers=headers, **kw)
+
+    def get(self, path, **kw):
+        return self._call("GET", path, **kw)
+
+    def post(self, path, **kw):
+        return self._call("POST", path, **kw)
+
+    def patch(self, path, **kw):
+        return self._call("PATCH", path, **kw)
+
+    def delete(self, path, **kw):
+        return self._call("DELETE", path, **kw)
+
+    def run(self, func, *args, **kwargs):
+        """Runs an async function on the server's loop, inside this shop."""
+        from tenancy import use_workspace
+
+        async def go():
+            with use_workspace(self.id):
+                return await func(*args, **kwargs)
+        return self.server.portal.call(go)
+
+    def add_product(self, **fields):
+        from database import db
+        product = {"source": "manual", "source_id": f"p{os.urandom(4).hex()}", "title": "Lamp", "product_name": "Lamp",
+                   "stage": "REVIEWED", "sell_price_eur": 49, "cost_eur": 12, "images": ["https://cdn.example/lamp.jpg"],
+                   **fields}
+
+        async def go():
+            await db.insert_product(product, None)
+            return await db.fetchval("SELECT id FROM products WHERE workspace_id=:ws AND source_id=$1", product["source_id"])
+        return self.run(go)
+
+    def connect_instagram(self, ig_user_id, username="shop", login_type="unified"):
+        import instagram_accounts
+        return self.run(instagram_accounts.connect, ig_user_id=ig_user_id, username=username, token=f"TOKEN-{ig_user_id}",
+                        login_type=login_type)
+
+
+@pytest.fixture
+def clean(server, monkeypatch):
+    """Empty database with only the owner's unclaimed shop, and Meta's secret set."""
+    import main
+    import meta_api
+    import security
+    from database import db
+
+    async def wipe():
+        async with db.transaction() as conn:
+            names = [r["tablename"] for r in await conn.fetch(
+                "SELECT tablename FROM pg_tables WHERE schemaname='public' AND tablename <> 'schema_migrations'")]
+            await conn.execute("TRUNCATE " + ", ".join(names) + " RESTART IDENTITY CASCADE")
+            import migrations
+            await migrations.run(conn)
+            await conn.execute("INSERT INTO workspace_settings (workspace_id, key, value) VALUES (1,'advanced_mode','true')")
+        import workspaces
+        from tenancy import use_workspace
+        with use_workspace(1):
+            await workspaces.ensure_default_brand()
+    server.portal.call(wipe)
+    main.limiter.reset()
+    security._failures.clear()
+    monkeypatch.setenv("META_APP_SECRET", META_SECRET)
+    monkeypatch.setattr(meta_api, "transport", None)
+    server.cookies.clear()
+    return server
+
+
+@pytest.fixture
+def two_shops(clean):
+    return Shop(clean, "nino@shop-a.test", "Shop A"), Shop(clean, "luka@shop-b.test", "Shop B")
+
+
+@pytest.fixture
+def shop(clean):
+    return Shop(clean, "nino@shop-a.test", "Shop A")

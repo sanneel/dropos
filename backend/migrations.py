@@ -1,0 +1,210 @@
+"""Turns a single shop database into a multi shop one, and keeps new ones up to date.
+
+Runs on every start inside the init transaction. Schema steps are idempotent, data
+moves are recorded in schema_migrations so they happen once. Nothing is dropped:
+the old settings and admin_users tables stay as they were, unused."""
+
+import json
+import logging
+import os
+from datetime import datetime, timezone
+
+import crypto
+from config.runtime import CONNECTION_KEYS, PLATFORM_ENV, PLATFORM_KEYS
+
+log = logging.getLogger(__name__)
+
+# Tables from the single shop version. Their rows belong to workspace 1.
+_ORIGINAL_TABLES = (
+    "products", "products_raw", "pipeline_products", "jobs", "post_log", "comment_reply_log",
+    "ai_recommendations", "brands", "brand_keywords", "activity_log", "inbox_messages", "enrichment_log",
+)
+# Deleting a workspace empties all of these. The guard in database.py covers them too.
+TENANT_TABLES = _ORIGINAL_TABLES + ("workspace_settings", "instagram_accounts")
+
+_UNIQUE_PER_WORKSPACE = (
+    ("products", "source_id"),
+    ("inbox_messages", "external_id"),
+    ("comment_reply_log", "comment_id"),
+    ("brands", "slug"),
+)
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+async def _once(conn, name: str) -> bool:
+    return bool(await conn.fetchval(
+        "INSERT INTO schema_migrations (name, applied_at) VALUES ($1, now()) ON CONFLICT DO NOTHING RETURNING name", name))
+
+
+async def run(conn) -> None:
+    await _accounts_schema(conn)
+    await _scope_tables(conn)
+    await _unique_per_workspace(conn)
+    if await _once(conn, "move_single_shop_to_workspace_1"):
+        await _move_single_shop(conn)
+    await _admin_from_env(conn)
+
+
+async def _accounts_schema(conn) -> None:
+    await conn.execute("""
+        CREATE TABLE IF NOT EXISTS schema_migrations (name TEXT PRIMARY KEY, applied_at TIMESTAMPTZ NOT NULL);
+
+        CREATE TABLE IF NOT EXISTS workspaces (
+            id         SERIAL PRIMARY KEY,
+            name       TEXT NOT NULL,
+            language   TEXT NOT NULL DEFAULT 'en' CHECK (language IN ('en', 'ka')),
+            created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE TABLE IF NOT EXISTS users (
+            id            SERIAL PRIMARY KEY,
+            email         TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE TABLE IF NOT EXISTS workspace_members (
+            user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+            workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            role         TEXT NOT NULL DEFAULT 'owner',
+            PRIMARY KEY (user_id, workspace_id)
+        );
+        CREATE TABLE IF NOT EXISTS revoked_sessions (
+            jti        TEXT PRIMARY KEY,
+            expires_at TIMESTAMPTZ NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS workspace_settings (
+            workspace_id INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            key          TEXT NOT NULL,
+            value        TEXT,
+            PRIMARY KEY (workspace_id, key)
+        );
+        CREATE TABLE IF NOT EXISTS instagram_accounts (
+            id                 SERIAL PRIMARY KEY,
+            workspace_id       INTEGER NOT NULL REFERENCES workspaces(id) ON DELETE CASCADE,
+            ig_user_id         TEXT NOT NULL UNIQUE,
+            scoped_id          TEXT NOT NULL DEFAULT '',
+            username           TEXT NOT NULL DEFAULT '',
+            token_encrypted    TEXT NOT NULL DEFAULT '',
+            token_expires_at   TIMESTAMPTZ,
+            token_refreshed_at TIMESTAMPTZ,
+            login_type         TEXT NOT NULL CHECK (login_type IN ('unified', 'instagram', 'pasted')),
+            scopes             TEXT NOT NULL DEFAULT '[]',
+            meta_user_id       TEXT NOT NULL DEFAULT '',
+            client_business_id TEXT NOT NULL DEFAULT '',
+            status             TEXT NOT NULL DEFAULT 'connected',
+            connected_at       TIMESTAMPTZ NOT NULL DEFAULT now()
+        );
+        CREATE INDEX IF NOT EXISTS idx_ig_accounts_ws ON instagram_accounts(workspace_id);
+    """)
+    await conn.execute("INSERT INTO workspaces (id, name) VALUES (1, 'My shop') ON CONFLICT DO NOTHING")
+    await conn.execute("SELECT setval('workspaces_id_seq', (SELECT MAX(id) FROM workspaces))")
+
+
+async def _scope_tables(conn) -> None:
+    for table in _ORIGINAL_TABLES:
+        exists = await conn.fetchval("""SELECT 1 FROM information_schema.columns
+            WHERE table_schema=current_schema() AND table_name=$1 AND column_name='workspace_id'""", table)
+        if exists:
+            continue
+        # The default files existing rows under workspace 1. Dropping it afterwards makes
+        # an insert that forgets the workspace fail instead of landing in the owner's shop.
+        await conn.execute(f"ALTER TABLE {table} ADD COLUMN workspace_id INTEGER NOT NULL DEFAULT 1 REFERENCES workspaces(id)")
+        await conn.execute(f"ALTER TABLE {table} ALTER COLUMN workspace_id DROP DEFAULT")
+        await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{table}_ws ON {table}(workspace_id)")
+    await conn.execute("CREATE INDEX IF NOT EXISTS idx_products_ws_stage ON products(workspace_id, stage)")
+
+
+async def _unique_per_workspace(conn) -> None:
+    for table, column in _UNIQUE_PER_WORKSPACE:
+        names = await conn.fetch("""
+            SELECT con.conname FROM pg_constraint con
+            JOIN pg_attribute att ON att.attrelid = con.conrelid AND con.conkey = ARRAY[att.attnum]
+            WHERE con.conrelid = $1::regclass AND con.contype = 'u' AND att.attname = $2
+        """, table, column)
+        for row in names:
+            await conn.execute(f'ALTER TABLE {table} DROP CONSTRAINT "{row["conname"]}"')
+        await conn.execute(f"CREATE UNIQUE INDEX IF NOT EXISTS uq_{table}_ws_{column} ON {table}(workspace_id, {column})")
+
+    if await _once(conn, "number_duplicate_brand_names"):
+        await conn.execute("""
+            UPDATE brands b SET name = b.name || ' (' || b.id || ')'
+            FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY workspace_id, LOWER(name) ORDER BY id) AS n FROM brands) d
+            WHERE d.id = b.id AND d.n > 1
+        """)
+    await conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS uq_brands_ws_name ON brands(workspace_id, LOWER(name))")
+
+
+def _parse(value):
+    try:
+        return json.loads(value)
+    except (TypeError, ValueError):
+        return value
+
+
+async def _move_single_shop(conn) -> None:
+    old = {r["key"]: r["value"] for r in await conn.fetch("SELECT key, value FROM settings")}
+    values = {k: _parse(v) for k, v in old.items()}
+
+    for key, value in old.items():
+        if key in PLATFORM_KEYS or key in CONNECTION_KEYS:
+            continue
+        await conn.execute("""INSERT INTO workspace_settings (workspace_id, key, value) VALUES (1,$1,$2)
+                              ON CONFLICT DO NOTHING""", key, value)
+    await conn.execute("""INSERT INTO workspace_settings (workspace_id, key, value) VALUES (1,'advanced_mode','true')
+                          ON CONFLICT (workspace_id, key) DO UPDATE SET value='true'""")
+    if values.get("store_name"):
+        await conn.execute("UPDATE workspaces SET name=$1 WHERE id=1", str(values["store_name"])[:80])
+
+    env_names = {}
+    for name, key in PLATFORM_ENV.items():
+        env_names.setdefault(key, name)
+    env_names["instagram_webhook_token"] = "META_WEBHOOK_VERIFY_TOKEN"
+    missing = sorted(env_names[k] for k in env_names if values.get(k) and not os.getenv(env_names[k])
+                     and not (k == "instagram_webhook_token" and values[k] == "dropos_webhook_secret"))
+    if missing:
+        log.warning("These platform settings are no longer read from the database. Set them in the environment: %s. "
+                    "`python backend/export_platform_env.py` writes them to a file for you.", ", ".join(missing))
+
+    token = "".join(str(values.get("instagram_access_token") or "").split())
+    user_id = str(values.get("instagram_user_id") or "").strip()
+    if token and user_id:
+        def when(key):
+            try:
+                return datetime.fromisoformat(str(values.get(key)))
+            except ValueError:
+                return None
+        scopes = values.get("instagram_scopes")
+        await conn.execute("""
+            INSERT INTO instagram_accounts (workspace_id, ig_user_id, scoped_id, username, token_encrypted,
+                token_expires_at, token_refreshed_at, login_type, scopes)
+            VALUES (1,$1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT DO NOTHING
+        """, user_id, str(values.get("instagram_scoped_id") or ""), str(values.get("instagram_username") or ""),
+            crypto.encrypt(token), when("instagram_token_expires_at"), when("instagram_token_refreshed_at"),
+            "instagram" if values.get("instagram_api_host") == "instagram" else "pasted",
+            json.dumps(scopes if isinstance(scopes, list) else []))
+        # The token now lives encrypted in instagram_accounts, so the readable copy goes.
+        await conn.execute("UPDATE settings SET value='' WHERE key='instagram_access_token'")
+
+    await conn.execute("""
+        INSERT INTO users (email, password_hash, created_at)
+        SELECT email, password_hash, COALESCE(NULLIF(created_at,'')::timestamptz, now()) FROM admin_users
+        ON CONFLICT (email) DO NOTHING
+    """)
+    await conn.execute("""
+        INSERT INTO workspace_members (user_id, workspace_id, role)
+        SELECT u.id, 1, 'owner' FROM users u JOIN admin_users a ON a.email = u.email
+        ON CONFLICT DO NOTHING
+    """)
+
+
+async def _admin_from_env(conn) -> None:
+    email, pw_hash = os.getenv("ADMIN_EMAIL"), os.getenv("ADMIN_PASSWORD_HASH")
+    if not (email and pw_hash):
+        return
+    uid = await conn.fetchval("""
+        INSERT INTO users (email, password_hash) VALUES ($1,$2)
+        ON CONFLICT (email) DO UPDATE SET password_hash = EXCLUDED.password_hash RETURNING id
+    """, email.strip().lower(), pw_hash.strip())
+    await conn.execute("INSERT INTO workspace_members (user_id, workspace_id) VALUES ($1,1) ON CONFLICT DO NOTHING", uid)

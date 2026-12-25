@@ -27,7 +27,7 @@ async def build_summary(db) -> dict[str, Any]:
             COUNT(*) FILTER (WHERE stage = 'REJECTED')                    AS rejected,
             COUNT(*) FILTER (WHERE stage = 'SCRAPED')                     AS pending,
             COUNT(*) FILTER (WHERE stage = 'ENRICHED')                    AS enriched
-        FROM products
+        FROM products WHERE workspace_id=:ws
     """)
     totals = dict(totals) if totals else {"accepted": 0, "rejected": 0, "pending": 0, "enriched": 0}
 
@@ -49,7 +49,7 @@ async def build_summary(db) -> dict[str, Any]:
             ROUND(MIN(margin_pct)::numeric, 1)         AS min_margin,
             ROUND(MAX(margin_pct)::numeric, 1)         AS max_margin
         FROM products
-        WHERE stage IN ('REVIEWED','QUEUED','LIVE','REJECTED')
+        WHERE workspace_id=:ws AND stage IN ('REVIEWED','QUEUED','LIVE','REJECTED')
           AND score IS NOT NULL
         GROUP BY outcome
     """)
@@ -64,7 +64,7 @@ async def build_summary(db) -> dict[str, Any]:
             ROUND(AVG(score)::numeric, 2)                                          AS avg_score,
             ROUND(AVG(niche_fit)::numeric, 2)                                      AS avg_niche_fit
         FROM products
-        WHERE category IS NOT NULL AND category != ''
+        WHERE workspace_id=:ws AND category IS NOT NULL AND category != ''
           AND stage IN ('REVIEWED','QUEUED','LIVE','REJECTED')
         GROUP BY category
         ORDER BY total DESC
@@ -80,7 +80,7 @@ async def build_summary(db) -> dict[str, Any]:
             COUNT(*) FILTER (WHERE stage = 'REJECTED')                             AS rejected,
             ROUND(AVG(score)::numeric, 2)                                          AS avg_score
         FROM products
-        WHERE keyword IS NOT NULL AND keyword != ''
+        WHERE workspace_id=:ws AND keyword IS NOT NULL AND keyword != ''
           AND stage IN ('REVIEWED','QUEUED','LIVE','REJECTED')
         GROUP BY keyword
         ORDER BY total DESC
@@ -91,7 +91,7 @@ async def build_summary(db) -> dict[str, Any]:
     rejection_reasons = await db.fetch("""
         SELECT rejection_reason, COUNT(*) AS cnt
         FROM products
-        WHERE stage = 'REJECTED'
+        WHERE workspace_id=:ws AND stage = 'REJECTED'
           AND rejection_reason IS NOT NULL AND rejection_reason != ''
         GROUP BY rejection_reason
         ORDER BY cnt DESC
@@ -104,7 +104,7 @@ async def build_summary(db) -> dict[str, Any]:
         SELECT id, title_translated, category, score, niche_fit, visual_appeal,
                rejection_reason, keyword, margin_pct, orders
         FROM products
-        WHERE stage = 'REJECTED'
+        WHERE workspace_id=:ws AND stage = 'REJECTED'
           AND score >= 7.5
         ORDER BY score DESC
         LIMIT 30
@@ -116,7 +116,7 @@ async def build_summary(db) -> dict[str, Any]:
         SELECT id, title_translated, category, score, niche_fit, visual_appeal,
                keyword, margin_pct, orders
         FROM products
-        WHERE stage IN ('REVIEWED','QUEUED','LIVE')
+        WHERE workspace_id=:ws AND stage IN ('REVIEWED','QUEUED','LIVE')
           AND score IS NOT NULL AND score < 7.0
         ORDER BY score ASC
         LIMIT 20
@@ -127,7 +127,7 @@ async def build_summary(db) -> dict[str, Any]:
     pipeline_breakdown = await db.fetch("""
         SELECT filter_stage, filter_reason, COUNT(*) AS cnt
         FROM pipeline_products
-        WHERE filter_stage IS NOT NULL
+        WHERE workspace_id=:ws AND filter_stage IS NOT NULL
         GROUP BY filter_stage, filter_reason
         ORDER BY cnt DESC
         LIMIT 30
@@ -147,7 +147,7 @@ async def build_summary(db) -> dict[str, Any]:
             COUNT(*) FILTER (WHERE stage IN ('REVIEWED','QUEUED','LIVE'))           AS accepted,
             COUNT(*) FILTER (WHERE stage = 'REJECTED')                             AS rejected
         FROM products
-        WHERE margin_pct IS NOT NULL
+        WHERE workspace_id=:ws AND margin_pct IS NOT NULL
           AND stage IN ('REVIEWED','QUEUED','LIVE','REJECTED')
         GROUP BY bucket
         ORDER BY bucket DESC
@@ -160,7 +160,7 @@ async def build_summary(db) -> dict[str, Any]:
             COUNT(*) FILTER (WHERE stage IN ('REVIEWED','QUEUED','LIVE'))  AS accepted,
             COUNT(*) FILTER (WHERE stage = 'REJECTED')                     AS rejected
         FROM products
-        WHERE ai_provider IS NOT NULL AND ai_provider != ''
+        WHERE workspace_id=:ws AND ai_provider IS NOT NULL AND ai_provider != ''
           AND stage IN ('REVIEWED','QUEUED','LIVE','REJECTED')
         GROUP BY ai_provider
     """)

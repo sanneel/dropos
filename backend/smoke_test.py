@@ -5,6 +5,7 @@ from database import db, init_db
 from runner import process_scraped_products
 from filter_engine import profit_filter
 from collage import create_collage
+from tenancy import OWNER_WORKSPACE, use_workspace
 from enrichment import ai_enrich_batch
 
 logging.basicConfig(level=logging.INFO)
@@ -79,8 +80,8 @@ async def run_smoke_test():
     log.info(f"Runner Summary: {summary}")
     
     # 4. Verify DB State (Dead Letter Log)
-    rejected = await db.fetch("SELECT rejection_reason FROM products WHERE job_id = $1 AND stage = 'REJECTED'", job_id)
-    scraped = await db.fetch("SELECT source_id, cost_eur, sell_price_eur FROM products WHERE job_id = $1 AND stage = 'SCRAPED'", job_id)
+    rejected = await db.fetch("SELECT rejection_reason FROM products WHERE workspace_id = :ws AND job_id = $1 AND stage = 'REJECTED'", job_id)
+    scraped = await db.fetch("SELECT source_id, cost_eur, sell_price_eur FROM products WHERE workspace_id = :ws AND job_id = $1 AND stage = 'SCRAPED'", job_id)
     
     log.info(f"Found {len(rejected)} REJECTED items in DB.")
     for r in rejected:
@@ -103,4 +104,5 @@ async def run_smoke_test():
     log.info("Smoke Test Complete.")
 
 if __name__ == "__main__":
-    asyncio.run(run_smoke_test())
+    with use_workspace(OWNER_WORKSPACE):
+        asyncio.run(run_smoke_test())

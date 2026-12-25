@@ -1,51 +1,29 @@
+import asyncio
+import hmac
+import ipaddress
+import json
 import logging
 import os
-import sys
-import hmac
-import asyncio
-import json
 import secrets
+import sys
+import time
 import uuid as _uuid
 from contextlib import asynccontextmanager
 from typing import List, Optional
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import unquote, urlparse
 
-from fastapi import BackgroundTasks, FastAPI, Form, Header, HTTPException, Query, Request
+import asyncpg
+import httpx
+from fastapi import BackgroundTasks, Depends, FastAPI, Form, Header, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
-from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-
-import httpx
-import jwt
-import bcrypt as _bcrypt
 from pythonjsonlogger import jsonlogger
-import time
-from collections import defaultdict
-import ipaddress
-import socket
-
-from slowapi import Limiter, _rate_limit_exceeded_handler
-from slowapi.util import get_remote_address
+from slowapi import _rate_limit_exceeded_handler
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-
-def _client_ip(request: Request) -> str:
-    """
-    Rate-limit key. Behind Railway's proxy every client shares one socket IP, so
-    prefer the first X-Forwarded-For hop (set by the proxy) over the raw address —
-    otherwise one bucket would throttle every user at once.
-    """
-    xff = request.headers.get("x-forwarded-for", "")
-    if xff:
-        first = xff.split(",")[0].strip()
-        if first:
-            return first
-    return get_remote_address(request)
-
-
-limiter = Limiter(key_func=_client_ip)
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 # ── Path Resolution (Railway/Nixpacks Robustness) ──────────────────────────
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
@@ -66,8 +44,9 @@ sys.path.insert(0, BASE_DIR)
 
 # Import local modules
 from models import ProductStage
-from config.runtime import get_config, merge_env_with_settings, sanitize_settings
-from config.paths import DATA_DIR, COLLAGE_DIR, CLEANED_DIR, SECRET_FILE, data_path
+from config import platform
+from config.runtime import sanitize_settings
+from config.paths import DATA_DIR, COLLAGE_DIR, CLEANED_DIR, data_path
 from image_editor import _convert_to_jpeg
 from services.cleaning import clean_product_image
 from collage import create_collage
@@ -76,93 +55,41 @@ from database import db, init_db
 from runner import process_scraped_products, run_pipeline
 from scheduler import create_scheduler, get_scheduler_status
 from posting_scheduler import create_posting_scheduler, get_posting_scheduler_status
+from security import limiter, read_session
+from signing import jwt_secret, signature_ok
+from tenancy import OWNER_WORKSPACE, current_workspace, is_owner_workspace, use_workspace
 import activity
 import autopilot
 import content_ai
 import keyword_lab
 import instagram
+import instagram_connect
 import instagram_oauth
 import instagram_private
 import instagram_replies
 import link_import
 import fx
 import sheets
+import shop_settings
 import ai_assistant
 import decision_memory
 import preference_analyzer
+import workspaces
+from routes import auth as auth_routes
+from routes import instagram as instagram_routes
+from routes import instagram_legacy
 from utils.google_auth import configure_google_credentials_from_env
 from worker import run_worker_loop, process_queued_items
-
-# ── Security & Auth ───────────────────────────────────────────────────────
-def verify_password(plain_password, hashed_password):
-    try:
-        return _bcrypt.checkpw(plain_password.encode(), hashed_password.strip().encode())
-    except Exception as exc:
-        log.error("bcrypt.checkpw raised: %s", exc)
-        return False
-
-_JWT_SECRET_CACHE: Optional[str] = None
-
-# AUTH_DISABLED=1 opens the whole backoffice without a login (e.g. a private
-# demo host). Anyone who reaches the URL gets full admin access.
-AUTH_DISABLED = os.getenv("AUTH_DISABLED", "").strip().lower() in ("1", "true", "yes", "on")
-
-def _jwt_secret() -> str:
-    """JWT signing secret: JWT_SECRET env var, else a random secret generated once
-    and kept in DATA_DIR/jwt_secret so sessions survive restarts (self-hosted mode)."""
-    global _JWT_SECRET_CACHE
-    if _JWT_SECRET_CACHE:
-        return _JWT_SECRET_CACHE
-    secret = (os.getenv("JWT_SECRET") or "").strip()
-    if not secret:
-        try:
-            if SECRET_FILE.exists():
-                secret = SECRET_FILE.read_text(encoding="utf-8").strip()
-            if not secret:
-                import secrets as _secrets
-                secret = _secrets.token_hex(32)
-                SECRET_FILE.write_text(secret, encoding="utf-8")
-                log.info("Generated a new JWT secret in %s", SECRET_FILE)
-        except Exception as exc:
-            log.error("Could not read/write %s (%s) — using a per-process secret", SECRET_FILE, exc)
-            import secrets as _secrets
-            secret = _secrets.token_hex(32)
-    _JWT_SECRET_CACHE = secret
-    return secret
-
-_LOGIN_FAILURES: dict[str, list[float]] = defaultdict(list)
-_LOCKOUT_MAX = 5
-_LOCKOUT_WINDOW = 300  # 5 minutes
-
-def _is_locked_out(email: str) -> bool:
-    now = time.time()
-    recent = [t for t in _LOGIN_FAILURES[email] if now - t < _LOCKOUT_WINDOW]
-    _LOGIN_FAILURES[email] = recent
-    return len(recent) >= _LOCKOUT_MAX
-
-def _record_failure(email: str):
-    _LOGIN_FAILURES[email].append(time.time())
-
-def _clear_failures(email: str):
-    _LOGIN_FAILURES.pop(email, None)
 
 # ── Logging ────────────────────────────────────────────────────────────────
 log = logging.getLogger(__name__)
 
-class SensitiveDataFilter(logging.Filter):
-    def filter(self, record):
-        if isinstance(record.msg, str):
-            for sensitive in _SENSITIVE_SETTING_FIELDS:
-                # Basic redaction if setting keys appear in logs
-                pass
-        return True
 
 def _setup_app_logging():
     """Configure structured JSON logging."""
     logger = logging.getLogger()
     logger.setLevel(logging.INFO)
 
-    # Remove existing handlers
     for handler in logger.handlers[:]:
         logger.removeHandler(handler)
 
@@ -170,36 +97,20 @@ def _setup_app_logging():
     formatter = jsonlogger.JsonFormatter('%(asctime)s %(levelname)s %(name)s %(message)s')
     logHandler.setFormatter(formatter)
     logger.addHandler(logHandler)
-    logger.addFilter(SensitiveDataFilter())
 
     for name in ("runner", "scraper_cssbuy", "filter_engine", "enrichment", "scorer", "__main__", "fastapi", "uvicorn"):
         lg = logging.getLogger(name)
         lg.setLevel(logging.INFO)
         lg.propagate = True
+    # httpx logs full request addresses, and Meta takes tokens as query parameters.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
 
 _setup_app_logging()
 
 # ── Globals & Constants ───────────────────────────────────────────────────
 _scheduler = None
 _posting_scheduler = None
-_SENSITIVE_SETTING_FIELDS = {
-    "apify_token",
-    "anthropic_key",
-    "gemini_key",
-    "groq_key",
-    "openai_key",
-    "instagram_access_token",
-    "instagram_webhook_token",
-    "instagram_app_secret",
-    "ig_private_password",
-    "ig_session_id",
-    "ig_proxy",
-    "cssbuy_password",
-    "captcha_2captcha_key",
-    "google_sheets_credentials",
-    "ingest_api_token",
-    "clipdrop_key",
-}
+_background: set = set()
 _COLLAGE_DIR = str(COLLAGE_DIR)
 _CLEANED_DIR = str(CLEANED_DIR)
 _CSSBUY_DEBUG_DIR = os.getenv("CSSBUY_DEBUG_DIR") or str(data_path("cssbuy_debug"))
@@ -221,14 +132,26 @@ async def _ensure_db():
         if not _db_ready:
             await init_db()
             activity.bind(db)
+            for workspace_id in await workspaces.all_ids():
+                with use_workspace(workspace_id):
+                    await workspaces.ensure_default_brand()
             _db_ready = True
+
+
+def _start(coro) -> None:
+    task = asyncio.create_task(coro)
+    _background.add(task)
+    task.add_done_callback(_background.discard)
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _scheduler, _posting_scheduler
+    global _db_ready
+    problems = platform.startup_problems()
+    if problems:
+        raise RuntimeError("DropOS cannot start in production: " + "; ".join(problems))
     if ON_VERCEL:
-        log.info("Running on Vercel — background workers and schedulers are disabled.")
+        log.info("Running on Vercel, background workers and schedulers are disabled.")
         yield
         if _db_ready:
             await db.close()
@@ -238,68 +161,58 @@ async def lifespan(app: FastAPI):
     if interrupted:
         log.warning("Marked %d stale active job(s) as interrupted on startup", interrupted)
 
-    configure_google_credentials_from_env()
-
-    settings = await db.get_settings()
-    merged_settings = merge_env_with_settings(settings)
-
-    sheets.configure(
-        merged_settings.get("google_sheets_credentials") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS", ""),
-        merged_settings.get("google_sheets_id", ""),
-    )
-
-    if merged_settings.get("google_sheets_id"):
-        asyncio.create_task(_sync_sheets_after_startup())
-
-    # Environment hints (nothing here is fatal in self-hosted mode)
     log.info("Data directory: %s", DATA_DIR)
-    _jwt_secret()
+    jwt_secret()
     if not (os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_ROLE_KEY")):
-        log.info("Supabase Storage not configured — product images stay on the supplier CDN. "
-                 "Instagram posting needs publicly reachable images: set SUPABASE_URL + "
-                 "SUPABASE_SERVICE_ROLE_KEY (free tier) or PUBLIC_BASE_URL of a reachable deployment.")
-    if AUTH_DISABLED:
-        log.warning("AUTH_DISABLED is set — the backoffice is open to anyone who can reach it.")
-    elif not await db.count_admin_users():
-        log.warning("No admin user yet — open the app in a browser to create one (first-run setup).")
+        log.info("Supabase Storage is not configured, product images stay on the supplier CDN. "
+                 "Instagram posting needs images it can reach: set PUBLIC_BASE_URL.")
+    if platform.auth_disabled():
+        log.warning("AUTH_DISABLED is set, anyone who can reach this address is the owner.")
 
-    # Autonomous worker loops
-    asyncio.create_task(run_worker_loop())
-    asyncio.create_task(process_queued_items())
-    asyncio.create_task(instagram_private.poll_loop(db, _settings))
-    asyncio.create_task(instagram_oauth.refresh_loop(db, _settings))
+    if platform.flag("DROPOS_BACKGROUND", True):
+        await _start_background()
+    yield
+    for task in list(_background):
+        task.cancel()
+    await asyncio.gather(*_background, return_exceptions=True)
+    if _scheduler:
+        _scheduler.shutdown(wait=False)
+    if _posting_scheduler:
+        _posting_scheduler.shutdown(wait=False)
+    await db.close()
+    _db_ready = False
 
-    if merged_settings.get("local_scraping_only"):
-        log.info("Scheduler disabled: local scraping only mode is enabled")
-    else:
-        _scheduler = create_scheduler()
-        _scheduler.start()
-        log.info("Scheduler started - jobs: %s", [j.get("id") for j in _scheduler.get_jobs()])
 
-    # Peak-hour Instagram auto-posting (off by default; Settings → Posting schedule)
+async def _start_background() -> None:
+    global _scheduler, _posting_scheduler
+    configure_google_credentials_from_env()
+    with use_workspace(OWNER_WORKSPACE):
+        settings = await _settings()
+        sheets.configure(settings.get("google_sheets_credentials") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS", ""),
+                         settings.get("google_sheets_id", ""))
+        if settings.get("google_sheets_id"):
+            _start(_sync_sheets_after_startup())
+        if platform.legacy_instagram():
+            _start(instagram_private.poll_loop(db, _settings))
+
+    _start(run_worker_loop())
+    _start(process_queued_items())
+    _start(instagram_oauth.refresh_loop())
+
+    _scheduler = create_scheduler()
+    _scheduler.start()
     try:
-        _posting_scheduler = create_posting_scheduler(_settings)
+        _posting_scheduler = create_posting_scheduler()
         await _posting_scheduler._dropos_init_jobs()
         _posting_scheduler.start()
-        log.info("Posting scheduler started - jobs: %s", [j.id for j in _posting_scheduler.get_jobs()])
     except Exception as exc:
         log.error("Posting scheduler failed to start: %s", exc)
         _posting_scheduler = None
 
-    yield
-    if _scheduler:
-        _scheduler.shutdown(wait=False)
-    if _posting_scheduler:
-        try:
-            _posting_scheduler.shutdown(wait=False)
-        except Exception:
-            pass
-    await db.close()
-
 # ── App Initialization ─────────────────────────────────────────────────────
 # APP_ENV=production hides the API docs and tightens CORS. Railway's env var is
 # still honoured for anyone who deploys there.
-_is_production = (os.getenv("APP_ENV", "").lower() == "production") or bool(os.getenv("RAILWAY_ENVIRONMENT_NAME"))
+_is_production = platform.is_production()
 is_dev = not _is_production
 
 app = FastAPI(
@@ -325,7 +238,6 @@ if not _is_production:
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_allowed_origins,
-    allow_origin_regex=r"https://.*\.vercel\.app",
     allow_credentials=True,
     allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Content-Type", "Authorization", "X-Ingest-Token"],
@@ -352,119 +264,54 @@ async def security_headers_middleware(request: Request, call_next):
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
     return response
 
+_PUBLIC_PATHS = {
+    "/api/version", "/api/robots.txt", "/api/catalog", "/api/image", "/api/ingest/products", "/api/import/clip",
+    "/api/auth/status", "/api/auth/login", "/api/auth/signup", "/api/auth/setup",
+    "/api/instagram/webhook", "/api/instagram/oauth/callback",
+    "/api/instagram/oauth/deauthorize", "/api/instagram/oauth/data-deletion",
+}
+
+
+def _is_public(path: str) -> bool:
+    return not path.startswith("/api/") or path in _PUBLIC_PATHS or path.startswith("/api/collage-image/") \
+        or (path.startswith("/api/products/") and path.endswith("/cleaned-image"))
+
+
+@app.middleware("http")
+async def session_middleware(request: Request, call_next):
+    """The shop always comes from the signed session token, never from the request itself."""
+    if request.method == "OPTIONS" or _is_public(request.url.path):
+        return await call_next(request)
+    session = await read_session(request)
+    if not session and platform.auth_disabled() and not _is_production:
+        session = {"user_id": 0, "workspace_id": OWNER_WORKSPACE, "claims": None}
+    if not session:
+        return JSONResponse({"detail": "Unauthorized"}, status_code=401)
+    request.state.session = session
+    with use_workspace(session["workspace_id"]):
+        return await call_next(request)
+
 @app.middleware("http")
 async def ensure_db_middleware(request: Request, call_next):
     if not _db_ready and request.url.path.startswith(("/api/", "/shop", "/health")):
         await _ensure_db()
     return await call_next(request)
 
-@app.middleware("http")
-async def jwt_auth_middleware(request: Request, call_next):
-    if request.method == "OPTIONS":
-        return await call_next(request)
 
-    path = request.url.path
-    is_public = path in ["/robots.txt", "/health", "/shop", "/api/catalog", "/api/auth/login", "/api/auth/status", "/api/auth/setup", "/api/version", "/api/ingest/products"] or \
-                path.startswith("/api/image") or \
-                path.startswith("/api/collage-image/") or \
-                path.startswith("/api/instagram/webhook") or                 path in ("/api/instagram/oauth/callback", "/api/instagram/oauth/deauthorize",
-                         "/api/instagram/oauth/data-deletion", "/api/import/clip") or \
-                (path.startswith("/api/products/") and path.endswith("/cleaned-image")) or \
-                path.startswith("/static") or \
-                "/assets/" in path or path.endswith("/assets")
-
-    if is_public or AUTH_DISABLED:
-        return await call_next(request)
-
-    # Only protect API routes with JWT. SPA routes like / return index.html where SPA handles redirect
-    if not path.startswith("/api/"):
-        return await call_next(request)
-
-    secret = _jwt_secret()
-
-    # Accept Bearer token from Authorization header
-    auth_header = request.headers.get("Authorization", "")
-    token = auth_header[7:] if auth_header.startswith("Bearer ") else None
-
-    if not token:
-        return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-
-    try:
-        payload = jwt.decode(token, secret, algorithms=["HS256"])
-        if payload.get("role") != "admin":
-            return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-    except jwt.PyJWTError:
-        return JSONResponse({"detail": "Unauthorized"}, status_code=401)
-
-    return await call_next(request)
-
-# ── Auth Routes ────────────────────────────────────────────────────────────
-
-class LoginRequest(BaseModel):
-    email: str
-    password: str
-
-@app.post("/api/auth/login")
-@limiter.limit("20/minute")
-async def login(request: Request, body: LoginRequest):
-    email = body.email.strip().lower()
-    if _is_locked_out(email):
-        return JSONResponse({"detail": "Too many failed attempts. Try again later."}, status_code=429)
-
-    user = await db.get_admin_user(email)
-    if not user:
-        _record_failure(email)
-        log.warning("login failed: user not found for email=%s", email)
-        return JSONResponse({"detail": "Invalid credentials"}, status_code=401)
-    if not verify_password(body.password, user["password_hash"]):
-        _record_failure(email)
-        log.warning("login failed: wrong password for email=%s hash_prefix=%s", email, user["password_hash"][:10])
-        return JSONResponse({"detail": "Invalid credentials"}, status_code=401)
-
-    _clear_failures(email)
-    return JSONResponse({"ok": True, "token": _issue_token(user["id"])})
+async def advanced_only() -> None:
+    """Tools from the single shop version, hidden from normal shops."""
+    if not (await db.get_settings()).get("advanced_mode"):
+        raise HTTPException(404, "Not found")
 
 
-def _issue_token(user_id) -> str:
-    return jwt.encode(
-        {"sub": str(user_id), "role": "admin", "exp": int(time.time() + 86400 * 7)},
-        _jwt_secret(),
-        algorithm="HS256",
-    )
+async def owner_only() -> None:
+    if not is_owner_workspace():
+        raise HTTPException(404, "Not found")
 
 
-class SetupRequest(BaseModel):
-    email: str
-    password: str
-
-
-@app.get("/api/auth/status")
-async def auth_status():
-    """Public: tells the SPA whether the first-run setup screen is needed."""
-    if AUTH_DISABLED:
-        return {"needs_setup": False, "auth_disabled": True}
-    return {"needs_setup": (await db.count_admin_users()) == 0}
-
-
-@app.post("/api/auth/setup")
-@limiter.limit("5/minute")
-async def auth_setup(request: Request, body: SetupRequest):
-    """Create the first admin account. Only works while no admin exists."""
-    if await db.count_admin_users():
-        raise HTTPException(409, "Setup already completed — sign in instead.")
-    email = body.email.strip().lower()
-    if "@" not in email or len(email) < 5:
-        raise HTTPException(400, "Enter a valid e-mail address.")
-    if len(body.password) < 8:
-        raise HTTPException(400, "Password must be at least 8 characters.")
-    pw_hash = _bcrypt.hashpw(body.password.encode(), _bcrypt.gensalt(rounds=12)).decode()
-    user_id = await db.create_admin_user(email, pw_hash)
-    log.info("First admin account created: %s", email)
-    return JSONResponse({"ok": True, "token": _issue_token(user_id)})
-
-@app.post("/api/auth/logout")
-async def logout():
-    return JSONResponse({"ok": True})
+app.include_router(auth_routes.router)
+app.include_router(instagram_routes.router)
+app.include_router(instagram_legacy.router)
 
 # ── Routes & Mounts ────────────────────────────────────────────────────────
 
@@ -593,16 +440,10 @@ class SettingsUpdate(BaseModel):
     sell_markup_mid: Optional[float] = None
     sell_markup_high: Optional[float] = None
     exchange_rate: Optional[float] = None
-    instagram_username: Optional[str] = None
-    instagram_access_token: Optional[str] = None
-    instagram_user_id: Optional[str] = None
     instagram_auto_reply_enabled: Optional[bool] = None
     instagram_reply_rules: Optional[list] = None
     instagram_dm_reply_enabled: Optional[bool] = None
     instagram_dm_rules: Optional[list] = None
-    instagram_webhook_token: Optional[str] = None
-    instagram_app_id: Optional[str] = None
-    instagram_app_secret: Optional[str] = None
     instagram_backend: Optional[str] = None
     ig_private_username: Optional[str] = None
     ig_private_password: Optional[str] = None
@@ -620,25 +461,13 @@ class SettingsUpdate(BaseModel):
     ig_quiet_start: Optional[int] = None
     ig_quiet_end: Optional[int] = None
     ig_post_jitter_min: Optional[int] = None
-    apify_token: Optional[str] = None
-    anthropic_key: Optional[str] = None
-    gemini_key: Optional[str] = None
-    groq_key: Optional[str] = None
-    openai_key: Optional[str] = None
     anthropic_model: Optional[str] = None
     openai_model: Optional[str] = None
     content_provider: Optional[str] = None
     content_rewrite_enabled: Optional[bool] = None
     scan_keywords: Optional[List[str]] = None
     google_sheets_id: Optional[str] = None
-    google_sheets_credentials: Optional[str] = None
-    public_base_url: Optional[str] = None
-    playwright_timeout: Optional[int] = None
-    scrape_interval: Optional[int] = None
-    cssbuy_username: Optional[str] = None
-    cssbuy_password: Optional[str] = None
     cssbuy_source: Optional[str] = None
-    captcha_2captcha_key: Optional[str] = None
     ingest_api_token: Optional[str] = None
     local_scraping_only: Optional[bool] = None
     gemini_model: Optional[str] = None
@@ -646,7 +475,6 @@ class SettingsUpdate(BaseModel):
     sell_price_min: Optional[float] = None
     sell_price_max: Optional[float] = None
     example_products: Optional[str] = None
-    clipdrop_key: Optional[str] = None
     post_schedule_enabled: Optional[bool] = None
     post_times: Optional[List[str]] = None
     post_timezone: Optional[str] = None
@@ -666,18 +494,7 @@ class SettingsUpdate(BaseModel):
 
 # ── Helper Functions ────────────────────────────────────────────────────────
 
-async def _settings() -> dict:
-    return merge_env_with_settings(await db.get_settings())
-
-def _remove_blank_sensitive_values(data: dict) -> None:
-    for key in list(data.keys()):
-        value = data[key]
-        if key in _SENSITIVE_SETTING_FIELDS and isinstance(value, str):
-            val_strip = value.strip()
-            # If the value is blank OR it's the masked representation from the UI,
-            # we remove it so it doesn't overwrite the existing real key in the DB.
-            if not val_strip or val_strip == "••••••••":
-                data.pop(key)
+_settings = shop_settings.load
 
 
 async def _get_product_or_404(product_id: int) -> dict:
@@ -690,7 +507,14 @@ def _require_stage(product: dict, expected_stage: str, message: str) -> None:
     if product.get("stage") != expected_stage:
         raise HTTPException(400, message.format(stage=product.get("stage")))
 
+def _sheets_on() -> bool:
+    """The exporter is one per process and belongs to the owner's shop."""
+    return is_owner_workspace() and sheets.is_configured()
+
+
 async def _configure_sheets_from_settings(settings: Optional[dict] = None) -> None:
+    if not is_owner_workspace():
+        return
     settings = settings or await _settings()
     sheets_id = settings.get("google_sheets_id", "")
     credentials = settings.get("google_sheets_credentials") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS", "")
@@ -701,7 +525,7 @@ async def _restore_database_from_sheets() -> dict:
     try:
         remote_settings = await asyncio.to_thread(sheets.load_settings)
         if remote_settings:
-            await db.update_settings(remote_settings)
+            await shop_settings.save(remote_settings)
         remote_products = await asyncio.to_thread(sheets.load_products)
         imported = await db.upsert_product_backups(remote_products)
         return {"ok": True, "settings": len(remote_settings), "products": imported}
@@ -715,13 +539,13 @@ async def _sync_sheets_after_startup() -> None:
         # Restore settings only on startup to maintain environment consistency
         remote_settings = await asyncio.to_thread(sheets.load_settings)
         if remote_settings:
-            await db.update_settings(remote_settings)
+            await shop_settings.save(remote_settings)
         await _configure_sheets_from_settings()
     except Exception as e:
         log.warning("Startup sheets sync failed: %s", e)
 
 async def _backup_settings_to_sheets() -> dict:
-    if not sheets.is_configured():
+    if not _sheets_on():
         return {"ok": True, "skipped": True}
     try:
         snapshot = await db.get_settings()
@@ -733,7 +557,7 @@ async def _backup_settings_to_sheets() -> dict:
 async def _backup_products_to_sheets() -> dict:
     # Skip the full-table snapshot entirely when Sheets isn't configured —
     # this is called after every approve/reject/edit.
-    if not sheets.is_configured():
+    if not _sheets_on():
         return {"ok": True, "skipped": True}
     try:
         snapshot = await db.get_all_products()
@@ -780,11 +604,19 @@ def _pipeline_summary(job: dict, stages: dict) -> dict:
         "recommendations": recommendations,
     }
 
+async def _brand_or_default(brand_id: Optional[int]) -> int:
+    if not brand_id:
+        return await db.default_brand_id()
+    if not await db.get_brand(brand_id):
+        raise HTTPException(404, "Brand not found")
+    return brand_id
+
+
 async def _create_scan_job(bg: BackgroundTasks, keywords: list, max_per_keyword: int, source: str, brand_id: Optional[int] = None) -> int:
     active = await db.get_active_job()
     if active:
         raise HTTPException(409, {"message": f"Job #{active['id']} is already running", "job_id": active["id"]})
-    brand_id = brand_id or await db.default_brand_id()
+    brand_id = await _brand_or_default(brand_id)
     job_id = await db.create_job(keywords=keywords, brand_id=brand_id)
     if brand_id:
         await db.touch_keywords_scanned(brand_id, keywords)
@@ -820,8 +652,9 @@ async def robots_txt_api():
 
 @app.get("/api/catalog")
 async def get_catalog(limit: int = 100, offset: int = 0, category: Optional[str] = None):
-    """Public storefront — only returns LIVE (published) products."""
-    products = await db.get_products(stage=ProductStage.LIVE.value, limit=limit, offset=offset)
+    """Public storefront of the owner's shop. Only LIVE products."""
+    with use_workspace(OWNER_WORKSPACE):
+        products = await db.get_products(stage=ProductStage.LIVE.value, limit=max(1, min(limit, 200)), offset=max(0, offset))
 
     # 1. Existing category filtering logic
     if category:
@@ -852,56 +685,53 @@ async def get_catalog(limit: int = 100, offset: int = 0, category: Optional[str]
     }
 
 @app.get("/api/settings")
-
-async def get_settings(request: Request):
-    data = sanitize_settings(await _settings())
-    # Runtime facts the UI needs to give honest guidance
-    data["image_storage_set"] = bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_ROLE_KEY"))
-    merged = await _settings()
-    data["instagram_mode"] = instagram.backend_mode(merged)
+async def get_settings():
+    settings = await _settings()
+    data = sanitize_settings(settings)
+    data["instagram"] = await instagram_connect.status()
+    data["instagram_mode"] = instagram.backend_mode(settings)
     data["instagram_connected"] = data["instagram_mode"] != "none"
-    data["instagram_oauth"] = instagram_oauth.status(merged, _request_base(request, merged))
-    data["ig_private_state"] = instagram_private.state()
-    import instagram_browser
-    data["ig_browser_state"] = instagram_browser.state()
-    data["runtime"] = {
-        "data_dir": str(DATA_DIR),
-        "embedded_db": bool(getattr(db, "embedded", False)),
-        "production": _is_production,
+    data["legacy_instagram"] = shop_settings.legacy_allowed()
+    if data["legacy_instagram"]:
+        data.update(instagram_legacy.settings_view(settings))
+    data["features"] = {
+        "ai": content_ai.content_ready(settings),
+        "photo_cleaning": bool(settings.get("clipdrop_key")),
+        "search": autopilot.has_scraper(settings),
     }
+    if is_owner_workspace():
+        data["runtime"] = {
+            "data_dir": str(DATA_DIR),
+            "embedded_db": bool(getattr(db, "embedded", False)),
+            "production": _is_production,
+            "image_storage_set": bool(os.getenv("SUPABASE_URL") and os.getenv("SUPABASE_SERVICE_ROLE_KEY")),
+            "providers": {name: bool(settings.get(key)) for name, key in
+                          (("gemini", "gemini_key"), ("groq", "groq_key"), ("claude", "anthropic_key"), ("openai", "openai_key"))},
+        }
     return data
 
 @app.patch("/api/settings")
 async def update_settings(body: SettingsUpdate):
+    data = body.model_dump(exclude_none=True)
+    for key in ("ingest_api_token", "ig_private_password", "ig_session_id", "ig_proxy"):
+        if key in data and data[key].strip() in ("", "••••••••"):
+            data.pop(key)
+    await shop_settings.save(data)
+
+    if _posting_scheduler and any(k in data for k in ("post_times", "post_timezone")):
+        await _posting_scheduler._dropos_plan(current_workspace())
     try:
-        data = body.model_dump(exclude_none=True)
-        _remove_blank_sensitive_values(data)
-        await db.update_settings(data)
-
-        # Re-plan peak-hour posting jobs if the schedule changed
-        if _posting_scheduler and any(k in data for k in ("post_times", "post_timezone")):
-            try:
-                await _posting_scheduler._dropos_init_jobs()
-            except Exception as e:
-                log.warning("Posting scheduler re-plan failed: %s", e)
-
-        # Background tasks that shouldn't block the main response if they fail partially
-        try:
-            await _configure_sheets_from_settings()
-            await _backup_settings_to_sheets()
-        except Exception as e:
-            log.warning("Post-save settings sync failed: %s", e)
-
-        return {"ok": True}
+        await _configure_sheets_from_settings()
+        await _backup_settings_to_sheets()
     except Exception as e:
-        log.error("Failed to update settings: %s", e)
-        raise HTTPException(500, detail=str(e))
+        log.warning("Post-save settings sync failed: %s", e)
+    return {"ok": True}
 
-@app.post("/api/admin/reset-database")
+@app.post("/api/admin/reset-database", dependencies=[Depends(advanced_only)])
 async def reset_database():
-    """DANGER: Erases all product data from the database and Google Sheets."""
+    """DANGER: erases this shop's product data, and its Google Sheet copy."""
     try:
-        await db.truncate_product_data()
+        await db.clear_product_data()
         # Also clear the Google Sheet if connected, to prevent auto-restore issues
         try:
             await _backup_products_to_sheets()
@@ -911,7 +741,7 @@ async def reset_database():
         return {"ok": True, "message": "Database and cloud backup reset successfully."}
     except Exception as e:
         log.error("Database reset failed: %s", e)
-        raise HTTPException(500, detail=f"Reset failed: {str(e)}")
+        raise HTTPException(500, detail="Reset failed")
 
 @app.get("/api/stats")
 async def get_stats():
@@ -930,6 +760,7 @@ async def get_product(product_id: int):
 
 @app.patch("/api/products/{product_id}")
 async def update_product(product_id: int, body: ProductUpdate):
+    await _get_product_or_404(product_id)
     data = body.model_dump(exclude_none=True)
     if "hashtags" in data:
         data["hashtags_json"] = json.dumps(data.pop("hashtags") or [])
@@ -1091,7 +922,7 @@ async def rewrite_caption(product_id: int):
     p = await _get_product_or_404(product_id)
     settings = await _settings()
     if not content_ai.content_ready(settings):
-        raise HTTPException(400, "No content model configured — add a Claude or OpenAI key in Settings → Connections.")
+        raise HTTPException(400, "AI writing is not set up on this DropOS.")
     brand = await db.get_brand(p.get("brand_id")) if p.get("brand_id") else None
     result = await content_ai.generate_caption(p, settings, brand)
     if not result:
@@ -1119,7 +950,7 @@ async def post_products_batch(body: PostRequest, bg: BackgroundTasks):
 @app.post("/api/products/{product_id}/reject")
 async def reject_product_single(product_id: int, body: RejectRequest = None):
     reason = (body.reason or "").strip() if body else None
-    p = await db.get_product(product_id)
+    p = await _get_product_or_404(product_id)
     await db.set_stage(product_id, ProductStage.REJECTED.value, reason=reason)
     if p:
         await activity.record("rejected", f"You rejected “{_pname(p)}”" + (f" — {reason}" if reason else ""), product_id=product_id)
@@ -1128,12 +959,14 @@ async def reject_product_single(product_id: int, body: RejectRequest = None):
 
 @app.post("/api/products/{product_id}/reconsider")
 async def reconsider_product(product_id: int):
+    await _get_product_or_404(product_id)
     await db.set_stage(product_id, ProductStage.ENRICHED.value)
     await _backup_products_to_sheets()
     return {"ok": True}
 
 @app.post("/api/products/{product_id}/text-edited")
 async def mark_text_edited(product_id: int):
+    await _get_product_or_404(product_id)
     await db.update_product_fields(product_id, {"has_chinese_text": False, "chinese_text_note": ""})
     await db.set_stage(product_id, ProductStage.REVIEWED.value)
     await _backup_products_to_sheets()
@@ -1153,36 +986,26 @@ async def remove_product_text(product_id: int):
     return {"ok": True, "image_url": outcome["image_url"], "public": outcome["public"]}
 
 @app.get("/api/products/{product_id}/cleaned-image")
-async def serve_cleaned_image(product_id: int):
-    data = None
-    path = f"{_CLEANED_DIR}/cleaned_{product_id}.jpg"
+async def serve_cleaned_image(product_id: int, sig: str = ""):
+    """Public because Instagram fetches it, so the link itself carries the permission."""
+    workspace_id = await db.system_fetchval("SELECT workspace_id FROM products WHERE id=$1", product_id) \
+        if signature_ok("cleaned", str(product_id), sig) else None
+    if not workspace_id:
+        raise HTTPException(404, "Not found")
+    path = os.path.join(_CLEANED_DIR, f"cleaned_{product_id}.jpg")
     if os.path.exists(path):
-        with open(path, "rb") as f: data = f.read()
-    if data:
-        return Response(content=data, media_type="image/jpeg")
-    # File lost after container restart — proxy the original image so URLs stay valid
-    product = await db.get_product(product_id)
-    if product:
-        fallback = next(
-            (img for img in (product.get("images") or []) if img and "/api/products/" not in img),
-            None,
-        )
-        if fallback:
-            try:
-                async with httpx.AsyncClient(timeout=15, follow_redirects=True) as client:
-                    resp = await client.get(fallback)
-                if resp.status_code == 200:
-                    ct = resp.headers.get("content-type", "image/jpeg").split(";")[0].strip()
-                    img_bytes = resp.content
-                    if ct not in ("image/jpeg", "image/jpg", "image/png", "image/webp", "image/gif"):
-                        img_bytes, ct = _convert_to_jpeg(img_bytes, ct)
-                    return Response(content=img_bytes, media_type="image/jpeg")
-            except Exception:
-                pass
-    raise HTTPException(404, "Not found")
+        return FileResponse(path, media_type="image/jpeg")
+    # The file is gone after a container restart without a volume, so fall back to the original
+    with use_workspace(workspace_id):
+        product = await db.get_product(product_id)
+    fallback = next((img for img in (product.get("images") or []) if img and "/api/products/" not in img), None)
+    if not fallback:
+        raise HTTPException(404, "Not found")
+    return await proxy_image(fallback)
 
 @app.patch("/api/products/{product_id}/note")
 async def update_note(product_id: int, body: NoteUpdate):
+    await _get_product_or_404(product_id)
     await db.update_product_note(product_id, body.note)
     return {"ok": True}
 
@@ -1193,10 +1016,10 @@ async def start_scan(body: ScanRequest, bg: BackgroundTasks):
 
 @app.post("/api/ingest/products")
 async def ingest_products(body: IngestProductsRequest, bg: BackgroundTasks, authorization: Optional[str] = Header(None), x_ingest_token: Optional[str] = Header(None)):
-    await _verify_ingest_token(authorization, x_ingest_token)
-    brand_id = body.brand_id or await db.default_brand_id()
-    job_id = await db.create_job(keywords=body.keywords or ["local upload"], brand_id=brand_id)
-    bg.add_task(_run_ingest, job_id, body.products, brand_id)
+    with use_workspace(await _ingest_workspace(authorization, x_ingest_token)):
+        brand_id = await _brand_or_default(body.brand_id)
+        job_id = await db.create_job(keywords=body.keywords or ["local upload"], brand_id=brand_id)
+        bg.add_task(_in_workspace, current_workspace(), _run_ingest, job_id, body.products, brand_id)
     return {"job_id": job_id, "status": "uploaded"}
 
 @app.get("/api/jobs")
@@ -1403,7 +1226,10 @@ async def brands_list():
 async def brands_create(body: BrandBody):
     if not (body.name or "").strip():
         raise HTTPException(400, "Brand name is required")
-    brand_id = await db.create_brand(body.model_dump(exclude_none=True))
+    try:
+        brand_id = await db.create_brand(body.model_dump(exclude_none=True))
+    except asyncpg.UniqueViolationError:
+        raise HTTPException(409, "You already have a brand with this name.")
     await activity.record("config", f"Created brand “{body.name.strip()}”")
     return {"ok": True, "id": brand_id}
 
@@ -1412,7 +1238,10 @@ async def brands_create(body: BrandBody):
 async def brands_update(brand_id: int, body: BrandBody):
     if not await db.get_brand(brand_id):
         raise HTTPException(404, "Brand not found")
-    await db.update_brand(brand_id, body.model_dump(exclude_none=True))
+    try:
+        await db.update_brand(brand_id, body.model_dump(exclude_none=True))
+    except asyncpg.UniqueViolationError:
+        raise HTTPException(409, "You already have a brand with this name.")
     return {"ok": True}
 
 
@@ -1451,7 +1280,7 @@ async def brand_keywords_generate(brand_id: int, body: GenerateBody):
         raise HTTPException(404, "Brand not found")
     settings = await _settings()
     if not content_ai.content_ready(settings):
-        raise HTTPException(400, "Keyword generation needs an AI key — Claude, OpenAI, Gemini or Groq (Settings → Connections).")
+        raise HTTPException(400, "AI writing is not set up on this DropOS.")
     kws = await db.list_keywords(brand_id)
     perf = await db.keyword_performance(brand_id)
     fresh = await keyword_lab.generate(brand, kws, perf, settings, n=max(1, min(body.count, 25)))
@@ -1538,7 +1367,7 @@ async def inbox_reply(message_id: int, body: InboxReply):
         raise HTTPException(400, "Reply text is empty")
     settings = await _settings()
     if not autopilot.has_instagram(settings):
-        raise HTTPException(400, "Connect Instagram (direct login or token) to send replies")
+        raise HTTPException(400, "Connect Instagram to send replies")
     ext = str(msg.get("external_id") or "")
     if ext.startswith("pc:"):
         ok = await instagram_private.reply_comment(str(msg.get("media_id") or ""), text, settings, ext.removeprefix("pc:"))
@@ -1561,6 +1390,8 @@ class InboxTestMessage(BaseModel):
 @app.post("/api/inbox/simulate")
 async def inbox_simulate(body: InboxTestMessage):
     """Dev helper: feed a fake comment/DM through the same path as the webhook."""
+    if _is_production:
+        raise HTTPException(404, "Not found")
     settings = await _settings()
     payload = {"object": "instagram", "entry": [{"id": settings.get("instagram_user_id") or "me"}]}
     if body.kind == "comment":
@@ -1570,112 +1401,6 @@ async def inbox_simulate(body: InboxTestMessage):
     stats = await instagram_replies.process_webhook(payload, settings, db)
     return {"ok": True, "stats": stats}
 
-
-# ── Instagram ─────────────────────────────────────────────────────────────────
-
-@app.get("/api/instagram/accounts")
-async def instagram_accounts():
-    settings = await _settings()
-    token = str(settings.get("instagram_access_token") or "").strip()
-    if not token:
-        raise HTTPException(400, detail="No Instagram access token configured. Paste your token first.")
-
-    async with httpx.AsyncClient(timeout=15) as client:
-        resp = await client.get(
-            "https://graph.facebook.com/v23.0/me/accounts",
-            params={"access_token": token, "fields": "id,name,instagram_business_account"},
-        )
-        body = resp.json()
-
-    if "error" in body:
-        msg = body["error"].get("message", str(body["error"]))
-        raise HTTPException(400, detail=msg)
-
-    accounts = []
-    for page in body.get("data", []):
-        ig = page.get("instagram_business_account")
-        if ig and ig.get("id"):
-            accounts.append({
-                "page_id": page["id"],
-                "page_name": page.get("name", ""),
-                "instagram_business_account_id": ig["id"],
-            })
-
-    return {"accounts": accounts}
-
-@app.get("/api/instagram/diagnostics")
-async def instagram_diagnostics(product_id: Optional[int] = None):
-    return {"status": "ok"}
-
-class PrivateLoginBody(BaseModel):
-    verification_code: Optional[str] = None
-
-@app.post("/api/instagram/private/login")
-async def ig_private_login(body: PrivateLoginBody):
-    """Log the direct-login backend in now (optionally with an SMS/e-mail code)."""
-    settings = await _settings()
-    if not instagram_private.configured(settings):
-        raise HTTPException(400, "Enter the Instagram username and password first, then Save.")
-    # force=True: this is a deliberate human attempt, so it runs even while a
-    # challenge is pending (the polling loop deliberately does not).
-    cl = await instagram_private.get_client(settings, verification_code=(body.verification_code or "").strip(), force=True)
-    st = instagram_private.state()
-    if cl is None:
-        raise HTTPException(502, st.get("error") or "Login failed")
-    await activity.record("config", f"Instagram direct login OK as @{st.get('username')}")
-    return {"ok": True, "state": st}
-
-@app.post("/api/instagram/browser/check")
-async def ig_browser_check():
-    """Open instagram.com in the automation profile and report the session."""
-    import instagram_browser
-    settings = await _settings()
-    res = await instagram_browser.check_session(settings)
-    if res.get("ok"):
-        await activity.record("config", f"Instagram browser session OK as @{res.get('username') or '?'}")
-    return {**res, "state": instagram_browser.state()}
-
-
-@app.post("/api/instagram/browser/login-window")
-async def ig_browser_login_window():
-    """Open a visible Instagram login page in the automation profile."""
-    import instagram_browser
-    settings = await _settings()
-    res = await instagram_browser.open_login_window(settings)
-    if not res.get("ok"):
-        raise HTTPException(502, res.get("error") or "Could not open the browser")
-    return {"ok": True, "state": instagram_browser.state()}
-
-
-@app.post("/api/instagram/browser/reset")
-async def ig_browser_reset():
-    """Forget the automation browser profile (re-seeds from the cookie next time)."""
-    import instagram_browser
-    await instagram_browser.reset_profile()
-    return {"ok": True, "state": instagram_browser.state()}
-
-
-@app.post("/api/instagram/private/reset")
-async def ig_private_reset():
-    instagram_private.reset_session()
-    return {"ok": True, "state": instagram_private.state()}
-
-@app.post("/api/instagram/private/poll")
-async def ig_private_poll_now():
-    """Read Instagram communications right now (manual poll)."""
-    settings = await _settings()
-    if not instagram_private.configured(settings):
-        raise HTTPException(400, "Direct login is not configured.")
-    stats = await instagram_private.process_incoming(db, settings)
-    return {"ok": not stats.get("error"), "stats": stats}
-
-@app.get("/api/instagram/webhook")
-async def ig_webhook_verify(hub_mode: str = Query(None, alias="hub.mode"), hub_verify_token: str = Query(None, alias="hub.verify_token"), hub_challenge: str = Query(None, alias="hub.challenge")):
-    settings = await _settings()
-    verify_token = str(settings.get("instagram_webhook_token") or "dropos_webhook_secret")
-    if hub_mode == "subscribe" and hub_verify_token == verify_token:
-        return PlainTextResponse(hub_challenge)
-    raise HTTPException(403)
 
 @app.get("/api/scheduler/status")
 async def scheduler_status():
@@ -1691,27 +1416,12 @@ class AITestRequest(BaseModel):
     provider: str
     key: Optional[str] = None
 
-@app.post("/api/ai/test")
+@app.post("/api/ai/test", dependencies=[Depends(owner_only)])
 async def test_ai_connection(body: AITestRequest):
     settings = await _settings()
     if body.provider in ("claude", "openai"):
         return await content_ai.test_provider(body.provider, body.key, settings)
     return await ai_assistant.test_connection(body.provider, body.key, settings)
-
-@app.post("/api/instagram/webhook")
-async def ig_webhook_receive(request: Request, bg: BackgroundTasks):
-    raw = await request.body()
-    settings = await _settings()
-    app_secret = str(settings.get("instagram_app_secret") or "").strip()
-    if app_secret and not instagram_replies.verify_signature(app_secret, raw, request.headers.get("X-Hub-Signature-256", "")):
-        log.warning("IG webhook: bad X-Hub-Signature-256 — ignoring delivery")
-        raise HTTPException(403, "Invalid signature")
-    try:
-        body = json.loads(raw or b"{}")
-    except Exception:
-        raise HTTPException(400, "Invalid JSON")
-    bg.add_task(_process_ig_webhook, body)
-    return {"ok": True}
 
 @app.post("/api/scheduler/trigger")
 async def trigger_scheduled_scan(bg: BackgroundTasks, brand_id: Optional[int] = None):
@@ -1720,7 +1430,7 @@ async def trigger_scheduled_scan(bg: BackgroundTasks, brand_id: Optional[int] = 
     if settings.get("local_scraping_only"):
         raise HTTPException(409, "Server-side scraping is disabled (local scraping only). Upload from the local scraper instead.")
     if not (settings.get("cssbuy_username") and settings.get("cssbuy_password")):
-        raise HTTPException(400, "CSSBuy username/password are not configured.")
+        raise HTTPException(400, "Product search is not set up on this DropOS.")
     brand_id = brand_id or await db.default_brand_id()
     brand = await db.get_brand(brand_id) if brand_id else None
     if not brand:
@@ -1758,13 +1468,13 @@ async def post_collage(body: CollagePostRequest):
         raise HTTPException(502, "Could not build the collage image.")
 
     settings = await _settings()
-    name = f"collage_{int(time.time())}_{_uuid.uuid4().hex[:8]}"
+    name = f"collage_{_uuid.uuid4().hex}"
     public_url = await upload_product_image(collage_bytes, name)
     if not public_url:
         # Serve from this server instead (needs public_base_url for Instagram to fetch it)
         with open(os.path.join(_COLLAGE_DIR, f"{name}.jpg"), "wb") as f:
             f.write(collage_bytes)
-        base = str(settings.get("public_base_url") or "").rstrip("/")
+        base = instagram_connect.public_base_url()
         public_url = f"{base}/api/collage-image/{name}.jpg" if base else f"/api/collage-image/{name}.jpg"
 
     names = [p.get("product_name") or p.get("title_translated") or "" for p in products]
@@ -1783,7 +1493,7 @@ async def post_collage(body: CollagePostRequest):
         await db.set_stage(p["id"], ProductStage.LIVE.value)
         await db.log_post(p["id"])
         if result.post_url:
-            await db.update_product_fields(p["id"], {"instagram_url": result.post_url})
+            await db.update_product_fields(p["id"], {"instagram_url": result.post_url, "instagram_media_id": result.media_id or ""})
     await _backup_products_to_sheets()
     return {"ok": True, "status": result.status, "post_url": result.post_url, "image_url": public_url, "posted": [p["id"] for p in products]}
 
@@ -1801,7 +1511,7 @@ async def serve_collage_image(name: str):
 
 # ── Sheets ───────────────────────────────────────────────────────────────────
 
-@app.post("/api/sheets/export")
+@app.post("/api/sheets/export", dependencies=[Depends(owner_only)])
 async def export_to_sheets():
     approved = await db.get_products(stage=ProductStage.REVIEWED.value, limit=500)
     posted = await db.get_products(stage=ProductStage.LIVE.value, limit=500)
@@ -1809,121 +1519,13 @@ async def export_to_sheets():
     if not all_p: return {"ok": True, "exported": 0}
     return await asyncio.to_thread(sheets.export, all_p)
 
-@app.post("/api/sheets/backup")
+@app.post("/api/sheets/backup", dependencies=[Depends(owner_only)])
 async def backup_to_sheets():
     return await _backup_database_to_sheets()
 
-@app.post("/api/sheets/restore")
+@app.post("/api/sheets/restore", dependencies=[Depends(owner_only)])
 async def restore_from_sheets():
     return await _restore_database_from_sheets()
-
-# ── One-click Instagram connect (official Instagram Login) ──────────────────────
-# The merchant presses Connect, approves on Instagram's own page and comes back
-# connected. See instagram_oauth.py.
-
-_IG_STATE_COOKIE = "dropos_ig_state"
-
-
-def _request_base(request: Request, settings: dict) -> str:
-    """Public address of this app: the configured one, else how the browser reached us."""
-    return instagram._public_base_url(settings) or str(request.base_url).rstrip("/")
-
-
-@app.post("/api/instagram/oauth/start")
-@limiter.limit("20/minute")
-async def ig_oauth_start(request: Request):
-    """Returns the Instagram address the Connect button should open."""
-    settings = await _settings()
-    if not instagram_oauth.configured(settings):
-        raise HTTPException(409, "One-time setup is missing: enter the Instagram app ID and secret first.")
-    redirect = instagram_oauth.redirect_uri(_request_base(request, settings))
-    # The state travels to Instagram and back; the cookie stays in this browser.
-    # Both must match on return, so nobody else can finish this connection.
-    nonce = secrets.token_urlsafe(24)
-    state = jwt.encode({"purpose": "ig_oauth", "nonce": nonce, "exp": int(time.time()) + 600},
-                       _jwt_secret(), algorithm="HS256")
-    resp = JSONResponse({"url": instagram_oauth.authorize_url(settings, state, redirect)})
-    resp.set_cookie(_IG_STATE_COOKIE, nonce, max_age=600, httponly=True, samesite="lax",
-                    secure=redirect.startswith("https://"), path="/api/instagram/oauth")
-    return resp
-
-
-@app.get("/api/instagram/oauth/callback")
-@limiter.limit("30/minute")
-async def ig_oauth_callback(request: Request, code: Optional[str] = None, state: Optional[str] = None,
-                            error: Optional[str] = None):
-    """Instagram sends the browser back here. Always ends on Settings → Connections."""
-    def back(outcome: str) -> RedirectResponse:
-        resp = RedirectResponse(f"/?ig={outcome}#settings/connections", status_code=303)
-        resp.delete_cookie(_IG_STATE_COOKIE, path="/api/instagram/oauth")
-        return resp
-
-    if error:
-        return back("cancelled" if error == "access_denied" else "failed")
-    try:
-        claims = jwt.decode(state or "", _jwt_secret(), algorithms=["HS256"])
-    except jwt.PyJWTError:
-        return back("expired")
-    cookie_nonce = request.cookies.get(_IG_STATE_COOKIE) or ""
-    if not code or claims.get("purpose") != "ig_oauth" or not cookie_nonce \
-            or not hmac.compare_digest(str(claims.get("nonce") or ""), cookie_nonce):
-        return back("expired")
-
-    settings = await _settings()
-    redirect = instagram_oauth.redirect_uri(_request_base(request, settings))
-    try:
-        grant = await instagram_oauth.exchange_code(settings, code, redirect)
-        profile = await instagram_oauth.get_profile(grant["access_token"], settings)
-        if not profile["user_id"]:
-            raise instagram_oauth.InstagramOAuthError("api", "Instagram did not return the account id")
-    except instagram_oauth.InstagramOAuthError as exc:
-        log.warning("Instagram connect failed (%s): %s", exc.kind, exc)
-        return back("failed")
-
-    await db.update_settings(instagram_oauth.connection_settings(grant, profile))
-    await activity.record("config", f"Instagram connected as @{profile['username']} (one-click connect)")
-    try:
-        # Comment and message notifications. Not fatal: posting works either way.
-        await instagram_oauth.subscribe_webhooks(grant["access_token"], settings)
-    except instagram_oauth.InstagramOAuthError as exc:
-        log.warning("Instagram webhook subscription failed: %s", exc)
-    return back("connected")
-
-
-@app.post("/api/instagram/oauth/disconnect")
-async def ig_oauth_disconnect():
-    await db.update_settings({**instagram_oauth.DISCONNECTED, "instagram_needs_reconnect": False})
-    await activity.record("config", "Instagram disconnected")
-    return {"ok": True}
-
-
-async def _signed_instagram_user(signed_request: str) -> str:
-    settings = await _settings()
-    payload = instagram_oauth.parse_signed_request(signed_request, str(settings.get("instagram_app_secret") or "").strip())
-    if not payload or not payload.get("user_id"):
-        raise HTTPException(400, "Invalid signed request")
-    ours = {str(settings.get("instagram_user_id") or ""), str(settings.get("instagram_scoped_id") or "")} - {""}
-    return str(payload["user_id"]) if str(payload["user_id"]) in ours else ""
-
-
-@app.post("/api/instagram/oauth/deauthorize")
-async def ig_oauth_deauthorize(signed_request: str = Form("")):
-    """Meta calls this when the merchant removes DropOS in their Instagram settings."""
-    if await _signed_instagram_user(signed_request):
-        await db.update_settings({**instagram_oauth.DISCONNECTED, "instagram_needs_reconnect": True})
-        await activity.record("config", "Instagram access was removed in Instagram — reconnect to keep posting", level="warn")
-    return {"ok": True}
-
-
-@app.post("/api/instagram/oauth/data-deletion")
-async def ig_oauth_data_deletion(request: Request, signed_request: str = Form("")):
-    """Meta calls this when the merchant asks for their data to be deleted."""
-    if await _signed_instagram_user(signed_request):
-        await db.update_settings({**instagram_oauth.DISCONNECTED, "instagram_username": "", "instagram_needs_reconnect": False})
-        await activity.record("config", "Instagram connection and account details deleted on the owner's request", level="warn")
-    code = secrets.token_urlsafe(9)
-    return {"url": f"{_request_base(request, await _settings())}/?deletion={code}", "confirmation_code": code}
-
 
 # ── Add a product by link ──────────────────────────────────────────────────────
 # Paste a product page link (or shared text) → a product in the review queue.
@@ -1939,12 +1541,12 @@ async def _store_imported_product(product: dict, brand_id: Optional[int]) -> dic
     writes its caption; because the merchant picked it by hand it is never auto-rejected."""
     settings = await _settings()
     rates = await fx.get_rates()
-    row = link_import.to_dropos_product(product, settings, rates["rates"], brand_id or await db.default_brand_id())
-    existing = await db.fetchval("SELECT id FROM products WHERE source_id=$1", row["source_id"])
+    row = link_import.to_dropos_product(product, settings, rates["rates"], await _brand_or_default(brand_id))
+    existing = await db.fetchval("SELECT id FROM products WHERE workspace_id=:ws AND source_id=$1", row["source_id"])
     if existing:
         return {"product": await db.get_product(existing), "already": True, "rates": rates}
     await db.insert_product(row, None)
-    pid = await db.fetchval("SELECT id FROM products WHERE source_id=$1", row["source_id"])
+    pid = await db.fetchval("SELECT id FROM products WHERE workspace_id=:ws AND source_id=$1", row["source_id"])
     await activity.record("needs_review", f"Added “{row['title'][:60]}” by link from {product.get('site') or 'a shop'}", product_id=pid)
     return {"product": await db.get_product(pid), "already": False, "rates": rates}
 
@@ -1980,12 +1582,11 @@ async def import_link(request: Request, body: LinkImportBody):
 @app.get("/api/import/button")
 async def import_button(request: Request):
     """The 'Add to DropOS' browser button for this installation (a bookmark)."""
-    settings = await _settings()
-    token = str(settings.get("import_button_token") or "")
+    token = str((await db.get_settings()).get("import_button_token") or "")
     if not token:
         token = secrets.token_urlsafe(24)
         await db.update_settings({"import_button_token": token})
-    base = _request_base(request, settings)
+    base = instagram_connect.public_base_url() or str(request.base_url).rstrip("/")
     return {"href": link_import.bookmarklet_href(base, token), "base": base}
 
 
@@ -1995,9 +1596,8 @@ async def import_clip(request: Request, token: str = Form(""), url: str = Form("
     """The browser button posts a snapshot of the product page here, from the
     shop's own site — so it is recognised by this installation's button token,
     not by the login. Ends in the app, on the new product."""
-    settings = await _settings()
-    expected = str(settings.get("import_button_token") or "")
-    if not expected or not hmac.compare_digest(token, expected):
+    workspace_id = await _workspace_for_token("import_button_token", token)
+    if not workspace_id:
         raise HTTPException(403, "This button is no longer valid. Add it again from DropOS → Scans → Add by link.")
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
@@ -2009,7 +1609,8 @@ async def import_clip(request: Request, token: str = Form(""), url: str = Form("
         product = None
     if not product:
         return RedirectResponse("/?imported=none#scans/link", status_code=303)
-    stored = await _store_imported_product(product, None)
+    with use_workspace(workspace_id):
+        stored = await _store_imported_product(product, None)
     return RedirectResponse(f"/?imported={stored['product']['id']}#review/queue", status_code=303)
 
 
@@ -2051,30 +1652,36 @@ async def _post_and_export(products: list) -> None:
                 elif res.status in ("posted", "mock"):
                     if res.post_url:
                         p["instagram_url"] = res.post_url  # Update local object for sheets export
-                        await db.update_product_fields(p["id"], {"instagram_url": res.post_url})
+                        await db.update_product_fields(p["id"], {"instagram_url": res.post_url, "instagram_media_id": res.media_id or ""})
                     await activity.record("posted", f"Posted “{_pname(p)}” to Instagram" + (" (simulated — no token)" if res.status == "mock" else ""), product_id=p["id"], meta={"url": res.post_url})
 
-        await asyncio.to_thread(sheets.append_rows, products)
+        if _sheets_on():
+            await asyncio.to_thread(sheets.append_rows, products)
         await _backup_products_to_sheets()
     except Exception as e:
         log.error("Post error: %s", e)
 
-async def _process_ig_webhook(body: dict) -> None:
-    try:
-        settings = await _settings()
-        await instagram_replies.process_webhook(body, settings, db)
-    except Exception as exc:
-        log.error("IG webhook processing failed: %s", exc)
+async def _workspace_for_token(key: str, token: str) -> Optional[int]:
+    """Finds the shop a long random token belongs to."""
+    if len(token) < 8:
+        return None
+    return await db.system_fetchval("SELECT workspace_id FROM workspace_settings WHERE key=$1 AND value=$2", key, token)
 
-async def _verify_ingest_token(auth: Optional[str], token: Optional[str]) -> None:
-    settings = await _settings()
-    expected = str(settings.get("ingest_api_token") or "").strip()
-    provided = (token or "").strip()
-    if not provided and auth:
-        _, _, t = auth.partition(" ")
-        provided = t.strip()
-    if not expected or not hmac.compare_digest(provided, expected):
+
+async def _ingest_workspace(auth: Optional[str], token: Optional[str]) -> int:
+    provided = (token or "").strip() or (auth or "").partition(" ")[2].strip()
+    from_env = os.getenv("INGEST_API_TOKEN", "").strip()
+    if from_env and hmac.compare_digest(provided.encode(), from_env.encode()):
+        return OWNER_WORKSPACE
+    workspace_id = await _workspace_for_token("ingest_api_token", provided)
+    if not workspace_id:
         raise HTTPException(401, "Invalid token")
+    return workspace_id
+
+
+async def _in_workspace(workspace_id: int, func, *args) -> None:
+    with use_workspace(workspace_id):
+        await func(*args)
 
 # ── Health ──────────────────────────────────────────────────────────────────
 

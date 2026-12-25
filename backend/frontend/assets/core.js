@@ -162,6 +162,7 @@ function _cacheInvalidate(...patterns) { for (const pat of patterns) Object.keys
 async function cachedApi(path) { const hit = _cacheGet(path); if (hit !== null) return hit; const data = await api(path); _cacheSet(path, data); return data; }
 
 const TOKEN_KEY = 'dropos_admin_token';
+function loadScript(src) { return new Promise((ok, bad) => { const el = document.createElement('script'); el.src = src; el.onload = ok; el.onerror = bad; document.body.appendChild(el); }); }
 function getToken() { return localStorage.getItem(TOKEN_KEY); }
 function setToken(t) { localStorage.setItem(TOKEN_KEY, t); }
 function clearToken() { localStorage.removeItem(TOKEN_KEY); }
@@ -176,7 +177,7 @@ async function api(path, method = 'GET', body = null) {
     const r = await fetch(API + path, opts);
     if (r.status === 401) {
       clearToken();
-      if (path !== '/auth/login' && !_isLoggedOut) { _isLoggedOut = true; currentPage = 'login'; renderPage(); }
+      if (!_isLoggedOut) { _isLoggedOut = true; currentPage = 'login'; renderPage(); }
       throw new Error('Unauthorized');
     }
     if (!r.ok) { const text = await r.text().catch(() => r.statusText); throw new Error(apiErrorMessage(text, r.status)); }
@@ -205,7 +206,7 @@ const PAGES = [
   { id: 'scans',     label: 'Scans',     icon: 'scans',     tabs: [['new','New scan'],['link','Add by link'],['history','History']] },
   { id: 'analytics', label: 'Analytics', icon: 'analytics', tabs: [['overview','Overview'],['margins','Margins'],['insights','Insights']] },
   { id: 'assistant', label: 'Assistant', icon: 'assistant' },
-  { id: 'settings',  label: 'Settings',  icon: 'settings',  tabs: [['setup','Setup'],['connections','Connections'],['curation','Curation'],['automation','Automation'],['advanced','Advanced']] },
+  { id: 'settings',  label: 'Settings',  icon: 'settings',  tabs: [['instagram','Instagram'],['curation','Curation'],['automation','Automation'],['advanced','Advanced'],['account','Account']] },
 ];
 const PAGE_RENDERERS = {};   // id → async fn(tab)
 function registerPage(id, fn) { PAGE_RENDERERS[id] = fn; }
@@ -314,68 +315,68 @@ function renderSidebar() {
   }
 }
 
-// ── Login / first-run setup ──────────────────────────────────────────────────
-async function renderLogin() {
-  const el = document.getElementById('content');
-  let needsSetup = false;
-  try { const st = await fetch(API + '/auth/status').then(r => r.ok ? r.json() : null); needsSetup = !!(st && st.needs_setup); } catch(e) {}
-  el.innerHTML = `
+// ── Log in, sign up, first owner ─────────────────────────────────────────────
+const AUTH_FORMS = {
+  login:  { path: '/auth/login',  title: 'Log in',          button: 'Log in',         busy: 'Logging in…', sub: '' },
+  signup: { path: '/auth/signup', title: 'Open your shop',  button: 'Create account', busy: 'Creating…',   sub: 'Answer Instagram messages and sell from one place.' },
+  setup:  { path: '/auth/setup',  title: 'Set up DropOS',   button: 'Create account', busy: 'Creating…',   sub: 'This account owns this installation.' },
+};
+let authMode = 'login';
+
+async function renderLogin(mode) {
+  if (mode) authMode = mode;
+  else {
+    try { const st = await fetch(API + '/auth/status').then(r => r.ok ? r.json() : null); if (st?.needs_setup) authMode = 'setup'; else if (authMode === 'setup') authMode = 'login'; } catch(e) {}
+  }
+  const f = AUTH_FORMS[authMode], isNew = authMode !== 'login';
+  document.getElementById('content').innerHTML = `
     <div class="login-container">
       <div class="login-box">
         <div class="login-logo">D</div>
-        <h2>${needsSetup ? 'Welcome to DropOS' : 'DropOS'}</h2>
-        <p class="login-sub">${needsSetup ? 'Create the admin account for this installation — you will sign in with it from now on.' : 'Sign in to your backoffice'}</p>
-        <form id="login-form" onsubmit="${needsSetup ? 'handleSetup(event)' : 'handleLogin(event)'}">
-          <div class="input-group"><label>Email</label><input type="email" id="login-email" required autocomplete="username"/></div>
-          <div class="input-group"><label>Password${needsSetup ? ' <span class="muted">(min 8 characters)</span>' : ''}</label><input type="password" id="login-password" required ${needsSetup ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"'}/></div>
-          <div id="login-error" class="login-error" style="display:none"></div>
-          <button type="submit" class="btn btn-primary login-btn" id="login-btn">${needsSetup ? 'Create account' : 'Sign in'}</button>
+        <h2>${f.title}</h2>
+        ${f.sub ? `<p class="login-sub">${f.sub}</p>` : ''}
+        <form id="login-form" onsubmit="submitAuth(event)">
+          ${authMode === 'signup' ? `<div class="input-group"><label for="login-shop">Shop name</label><input type="text" id="login-shop" required maxlength="80" autocomplete="organization"/></div>` : ''}
+          <div class="input-group"><label for="login-email">Email</label><input type="email" id="login-email" required autocomplete="username"/></div>
+          <div class="input-group"><label for="login-password">Password${isNew ? ' <span class="muted">(8 characters or more)</span>' : ''}</label><input type="password" id="login-password" required ${isNew ? 'minlength="8" autocomplete="new-password"' : 'autocomplete="current-password"'}/></div>
+          <div id="login-error" class="login-error" role="alert" style="display:none"></div>
+          <button type="submit" class="btn btn-primary login-btn" id="login-btn">${f.button}</button>
         </form>
+        ${authMode === 'setup' ? '' : `<p class="login-switch">${isNew ? 'Already have an account?' : 'New here?'}
+          <a href="#" onclick="renderLogin('${isNew ? 'login' : 'signup'}');return false">${isNew ? 'Log in' : 'Create an account'}</a></p>`}
       </div>
     </div>`;
 }
-function _loginError(msg) {
-  const b = document.getElementById('login-btn'); const e = document.getElementById('login-error');
-  if (b) { b.disabled = false; b.textContent = b.textContent.replace(/…$/, '') || 'Sign in'; }
-  if (e) { e.textContent = msg; e.style.display = 'block'; }
-}
-async function handleLogin(ev) {
+async function submitAuth(ev) {
   ev.preventDefault();
-  const btn = document.getElementById('login-btn'); if (btn) { btn.textContent = 'Signing in…'; btn.disabled = true; }
-  const email = (document.getElementById('login-email')?.value || '').trim();
-  const password = document.getElementById('login-password')?.value || '';
+  const f = AUTH_FORMS[authMode], val = id => document.getElementById(id)?.value || '';
+  const btn = document.getElementById('login-btn'), err = document.getElementById('login-error');
+  btn.disabled = true; btn.textContent = f.busy; err.style.display = 'none';
+  let problem = '';
   try {
-    const data = await api('/auth/login', 'POST', { email, password });
-    if (!data?.token) { _loginError('Server error: no token returned.'); return; }
-    setToken(data.token);
-    if (!(await bootApp())) _loginError('Authenticated but the session failed to load. Please try again.');
-  } catch(err) {
-    _loginError(err.message === 'Unauthorized' ? 'Invalid email or password.' : (err.message || 'Login failed.'));
-    if (btn) btn.textContent = 'Sign in';
-  }
-}
-async function handleSetup(ev) {
-  ev.preventDefault();
-  const btn = document.getElementById('login-btn'); if (btn) { btn.textContent = 'Creating…'; btn.disabled = true; }
-  const email = (document.getElementById('login-email')?.value || '').trim();
-  const password = document.getElementById('login-password')?.value || '';
-  try {
-    const r = await fetch(API + '/auth/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }) });
+    const r = await fetch(API + f.path, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: val('login-email').trim(), password: val('login-password'), shop_name: val('login-shop') }) });
     const text = await r.text();
-    if (!r.ok) { _loginError(apiErrorMessage(text, r.status)); if (btn) btn.textContent = 'Create account'; return; }
-    setToken(JSON.parse(text).token);
-    toast('Admin account created — welcome!', 'success');
-    if (!(await bootApp())) _loginError('Account created but the session failed to load. Please sign in.');
-  } catch(err) { _loginError(err.message || 'Setup failed.'); if (btn) btn.textContent = 'Create account'; }
+    if (r.ok) { setToken(JSON.parse(text).token); if (await bootApp()) return; problem = 'Could not load your shop. Try again.'; }
+    else problem = r.status === 429 ? 'Too many attempts. Try again later.' : apiErrorMessage(text, r.status);
+  } catch(e) { problem = 'No connection to DropOS. Try again.'; }
+  if (btn.isConnected) { btn.disabled = false; btn.textContent = f.button; err.textContent = problem; err.style.display = 'block'; }
 }
-function logout() { clearToken(); _isLoggedOut = true; currentPage = 'login'; renderPage(); }
+async function logout(tellServer = true) {
+  if (tellServer) { try { await api('/auth/logout', 'POST', {}); } catch(e) {} }
+  clearToken(); _isLoggedOut = true; authMode = 'login';
+  // A full reload, so nothing of this shop stays in memory for the next login
+  location.replace(location.pathname);
+}
 
 // ── Boot ─────────────────────────────────────────────────────────────────────
 // The app is re-opened with a flag in the address after two round trips:
 // Instagram's approval page (?ig=…) and the "Add to DropOS" browser button (?imported=…).
 const IG_RETURN = {
   connected: ['Instagram connected', 'success'],
-  cancelled: ['Instagram connection cancelled — nothing was changed', 'info'],
+  cancelled: ['Instagram was not connected. Nothing was changed.', 'info'],
+  taken:     ['This Instagram account is already connected to another shop.', 'error'],
+  no_account: ['No Instagram account was shared. Connect again and pick your professional account.', 'error'],
   expired:   ['That connection attempt expired. Press Connect Instagram again.', 'error'],
   failed:    ['Instagram could not be connected. Check that the account is a professional one (Business or Creator), then try again.', 'error'],
 };
